@@ -5,8 +5,9 @@ export {};
 /** @typedef {{path: string, name: string, size: number, modified: number, file: () => Promise<File>}} Entry */
 /**
  * @typedef {{id: number, path: string, name: string, title: string, size: number, modified: number, pages: number, empty: number,
- *   error?: string, rev?: string, sections?: any[][], detected?: boolean, printed?: string[]}} Manual
+ *   error?: string, diag?: Diag, rev?: string, sections?: any[][], detected?: boolean, printed?: string[]}} Manual
  */
+/** @typedef {{empty: number[], err?: string, ts: string, sz: number[], pr: number[], bm: number, hd: number, rv: number}} Diag */
 /** @typedef {{id: number, tier: number, terms: string[]}} Hit */
 /** @typedef {FileSystemDirectoryHandle & {queryPermission(o: object): Promise<string>, requestPermission(o: object): Promise<string>}} Folder */
 /** @typedef {{hits: Hit[], snippets: Record<number, {t: string, m: number[][]}>, pq: Query, total: number}} Results */
@@ -282,6 +283,8 @@ async function readOne(e, w, g) {
   const m = { id: old?.id ?? nextId++, path: e.path, name: e.name, title: '', size: e.size, modified: e.modified, pages: 0, empty: 0 };
   /** @type {string[]} */
   const pages = [];
+  /** @type {Diag} */
+  const diag = m.diag = { empty: [], ts: 'none', sz: [0, 0], pr: [0, 0], bm: 0, hd: 0, rv: 0 };
   let task = null;
   try {
     task = pdfjs.getDocument({ data: await (await e.file()).arrayBuffer(), worker: w, ...DOC_OPTS });
@@ -289,32 +292,44 @@ async function readOne(e, w, g) {
     const info = /** @type {any} */ (await doc.getMetadata().catch(() => null))?.info;
     m.sections = await sectionsOf(doc);
     m.detected = !m.sections.length;
+    diag.bm = m.sections.length;
     m.printed = [];
     for (let p = 1; p <= doc.numPages && g === gen; p++) {
       const page = await doc.getPage(p);
       const tc = await page.getTextContent();
       const t = pageText(tc.items);
-      if (p === 1) m.title = titleOf(tc.items, info?.Title);
+      if (p === 1) {
+        m.title = titleOf(tc.items, info?.Title);
+        const hs = /** @type {any[]} */ (tc.items).filter((i) => i.str?.trim()).map((i) => Math.round(Math.hypot(i.transform[2], i.transform[3]))).sort((a, b) => a - b);
+        diag.sz = [hs[Math.floor(hs.length / 10)] || 0, hs[hs.length - 1] || 0];
+        const meta = typeof info?.Title === 'string' ? info.Title.trim().slice(0, 120) : '';
+        diag.ts = !m.title ? 'none' : m.title === meta ? 'metadata' : 'heading';
+      }
       if (p <= 2 && !m.rev) m.rev = revisionOf(t, e.name);
       m.printed.push(printedPage(t, doc.numPages));
       if (m.detected && m.sections.length < 500) for (const [depth, title] of headingsOf(tc.items)) m.sections.push([p, depth, title]);
       page.cleanup();
-      if (t.trim().length < 20) m.empty++;
+      if (t.trim().length < 20) { m.empty++; if (diag.empty.length < 40) diag.empty.push(p); }
       pages.push(t);
     }
   } catch (err) {
     m.error = /** @type {any} */ (err)?.name === 'PasswordException' ? 'password protected' : 'could not be read';
+    diag.err = `${/** @type {any} */ (err)?.name || 'Error'}: ${String(/** @type {any} */ (err)?.message || '').slice(0, 100)}`;
   } finally {
     task?.destroy();
   }
   if (g !== gen) return;
   m.pages = pages.length;
+  if (m.detected) { diag.hd = m.sections?.length || 0; diag.bm = 0; }
+  diag.pr[0] = (m.printed || []).filter(Boolean).length;
+  diag.rv = m.rev ? 1 : 0;
   if (!m.sections?.length) { delete m.sections; delete m.detected; }
   // Trust printed page numbers only when most pages show them with the same total.
   const totals = (m.printed || []).map((x) => x.split(' of ')[1]).filter(Boolean);
   const total = totals.sort((a, b) => totals.filter((t) => t === b).length - totals.filter((t) => t === a).length)[0];
   if (total && totals.filter((t) => t === total).length >= Math.max(2, m.pages / 2)) {
     m.printed = (m.printed || []).map((x) => (x.endsWith(` of ${total}`) ? x : ''));
+    diag.pr[1] = 1;
   } else delete m.printed;
   await call('add', { manual: m, pages });
   remember(m);
@@ -801,6 +816,46 @@ function showStatus() {
     return li;
   }));
 }
+
+/** A compact, text-free diagnostic summary of every manual with a problem, to paste back for help. */
+function problemsReport() {
+  const all = [...manuals.values()];
+  const probs = all.filter((m) => m.error || m.empty).sort((a, b) => a.name.localeCompare(b.name));
+  const count = (/** @type {(m: Manual) => boolean} */ f) => all.filter(f).length;
+  const lines = [
+    `DeskLamp problems report ${new Date().toISOString().slice(0, 10)}`,
+    `manuals ${all.length}, pages ${all.reduce((s, m) => s + m.pages, 0)}, with problems ${probs.length}, unreadable ${count((m) => !!m.error)}`,
+    `overall: bookmarks ${count((m) => !!m.diag?.bm)}, detected headings ${count((m) => !!m.diag?.hd)}, neither ${count((m) => !!m.diag && !m.diag.bm && !m.diag.hd)}, ` +
+      `title from heading ${count((m) => m.diag?.ts === 'heading')}, metadata ${count((m) => m.diag?.ts === 'metadata')}, none ${count((m) => m.diag?.ts === 'none')}, ` +
+      `trusted page numbers ${count((m) => !!m.diag?.pr[1])}, revision found ${count((m) => !!m.diag?.rv)}, not yet analysed ${count((m) => !m.diag)}`,
+    'legend: empty = pages with almost no text (first 40 listed); bm = bookmarks, hd = detected headings; title = how the title was found; ' +
+      'size = body/largest text size on page 1; printed = pages with a page number / whether trusted',
+    '',
+  ];
+  for (const m of probs) {
+    const d = m.diag;
+    const empty = m.empty ? `empty ${m.empty}/${m.pages}${d ? ` [${d.empty.join(',')}${m.empty > d.empty.length ? ',…' : ''}]` : ''}` : '';
+    lines.push([
+      m.path, `${(m.size / 1048576).toFixed(1)} MB`, m.error ? `ERROR ${m.error}${d?.err ? ` (${d.err})` : ''}` : '', empty,
+      d ? `bm ${d.bm} hd ${d.hd} title ${d.ts} size ${d.sz.join('/')} printed ${d.pr[0]}${d.pr[1] ? ' trusted' : ''} rev ${d.rv ? 'yes' : 'no'}` : 'no details (reindex to add)',
+    ].filter(Boolean).join(' | '));
+  }
+  return lines.join('\n');
+}
+
+$('copy-problems').onclick = async () => {
+  const text = problemsReport(), b = $('copy-problems');
+  try { await navigator.clipboard.writeText(text); } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  b.textContent = 'Copied';
+  setTimeout(() => { b.textContent = 'Copy problems report'; }, 2000);
+};
 
 async function resetAll() {
   gen++;
