@@ -19,7 +19,10 @@ const DOC_OPTS = { isEvalSupported: false, enableXfa: false, stopAtErrors: false
 const db = openDb();
 const pageOf = (/** @type {number} */ id) => id % PAGE_ID;
 const manualOf = (/** @type {number} */ id) => Math.floor(id / PAGE_ID);
-const display = (/** @type {Manual} */ m) => m.name.replace(/\.pdf$/i, '');
+/** Names you gave manuals, by file path; shared with other PCs through the index. @type {Record<string, string>} */
+let titles = {};
+/** A manual's friendly name: your name for it, else the heading on its first page, else its file name. */
+const display = (/** @type {Manual} */ m) => titles[m.path] || m.title || m.name.replace(/\.pdf$/i, '');
 
 // ---- Index worker ----
 const indexer = new Worker(libUrl('lib-index-worker'));
@@ -86,50 +89,131 @@ async function fileOf(m) {
   return (await h.getFileHandle(parts.at(-1))).getFile();
 }
 
+// ---- Index folder (shared through OneDrive) ----
+// The index is kept in Edge on each PC for speed, and copied to a file in a OneDrive folder
+// so another PC can load it in seconds instead of reading every manual again.
+const DATA_FILE = 'desklamp-index.gz';
+/** @type {Folder|null} */ let dataDir = null;
+const kvGet = (/** @type {string} */ k) => tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get(k));
+const kvPut = (/** @type {string} */ k, /** @type {any} */ v) => tx(db, 'kv', 'readwrite', (t) => t.objectStore('kv').put(v, k)).catch(() => {});
+/** @param {Folder|null} d @param {'read'|'readwrite'} mode */
+const granted = async (d, mode) => !!d && (await d.queryPermission({ mode })) === 'granted';
+
+/** Loads the shared index if another PC saved a newer one, then checks the manuals folder. */
+let pulling = Promise.resolve(false);
+async function pullIndex() {
+  pulling = loadShared();
+  if (!(await pulling)) return;
+  if (await granted(folder, 'read')) connect();
+  else if (files.size) sync([...files.values()]);
+}
+
+/** @returns {Promise<boolean>} whether a newer index was loaded */
+async function loadShared() {
+  if (!(await granted(dataDir, 'readwrite'))) return false;
+  /** @type {File} */ let f;
+  try { f = await (await /** @type {Folder} */ (dataDir).getFileHandle(DATA_FILE)).getFile(); } catch { await pushIndex(); return false; }
+  if (f.lastModified <= ((await kvGet('syncedAt')) || 0)) return false;
+  gen++;
+  reading = null;
+  $('progress').textContent = 'Loading the index from OneDrive…';
+  const list = await call('importBlob', { blob: f });
+  if (list) {
+    titles = (await call('init')).titles;
+    manuals.clear();
+    byId.clear();
+    nextId = 1;
+    list.forEach(remember);
+    await kvPut('syncedAt', f.lastModified);
+  }
+  showStatus();
+  refreshSoon(true);
+  return true;
+}
+
+/** Saves the index to the OneDrive folder. */
+async function pushIndex() {
+  if (!(await granted(dataDir, 'readwrite'))) return;
+  const blob = await call('exportBlob');
+  const h = await /** @type {Folder} */ (dataDir).getFileHandle(DATA_FILE, { create: true });
+  const w = await h.createWritable();
+  await w.write(blob);
+  await w.close();
+  await kvPut('syncedAt', (await h.getFile()).lastModified);
+}
+
+// ---- Folder access ----
 /**
  * Edge asks again for folder access each time a local page is opened. Rather than a separate
- * button press, ask the first time a result is picked (a click or key press lets the page ask).
+ * button press, each click or key press on a result asks for the next folder still waiting.
  */
-let asked = false;
-async function askOnce() {
-  if (asked || !folder || $('reconnect').hidden) return;
-  asked = true;
-  if ((await folder.requestPermission({ mode: 'read' })) === 'granted') connect();
+/** @type {Set<Folder>} */ const declined = new Set();
+async function askNext() {
+  for (const [d, mode] of /** @type {[Folder|null, 'read'|'readwrite'][]} */ ([[dataDir, 'readwrite'], [folder, 'read']])) {
+    if (!d || declined.has(d) || (await granted(d, mode))) continue;
+    if ((await d.requestPermission({ mode })) !== 'granted') declined.add(d);
+    else if (d === dataDir) await pullIndex();
+    else connect();
+    break;
+  }
+  await showAccess();
+}
+
+/** Shows the Allow button while a folder still needs permission. */
+async function showAccess() {
+  $('reconnect').hidden = !((dataDir && !(await granted(dataDir, 'readwrite'))) || (folder && !(await granted(folder, 'read'))));
 }
 
 async function connect() {
   if (!folder) return;
-  $('reconnect').hidden = true;
+  await showAccess();
   $('progress').textContent = 'Checking for new or changed manuals…';
   await sync(await listFolder(folder));
 }
+
+/** Remembers a folder handle for next time; skipped quietly where it can't be stored. @param {string} k @param {any} h */
+const keep = (k, h) => kvPut(k, h);
 
 /** @param {Folder} h */
 async function useFolder(h) {
   if (folder && !(await folder.isSameEntry(h))) await resetAll();
   folder = h;
-  await tx(db, 'kv', 'readwrite', (t) => t.objectStore('kv').put(h, 'folder'));
+  await keep('folder', h);
   $('setup').hidden = true;
   await connect();
 }
 
+/** @param {Folder} h */
+async function useDataFolder(h) {
+  dataDir = h;
+  await keep('dataDir', h);
+  $('data-done').hidden = false;
+  await kvPut('syncedAt', 0);
+  await pullIndex();
+}
+
 /** Brings the index up to date with the folder: read new or changed manuals, drop deleted ones. @param {Entry[]} entries */
 async function sync(entries) {
+  await pulling; // a shared index being loaded may already cover these manuals
   const g = gen;
   files = new Map(entries.map((e) => [e.path, e]));
   schedulePreview();
+  let changed = false;
   for (const m of [...manuals.values()]) {
     if (!files.has(m.path)) {
       await call('remove', { manual: m });
       manuals.delete(m.path);
       byId.delete(m.id);
+      changed = true;
     }
   }
   const todo = entries.filter((e) => {
     const m = manuals.get(e.path);
     return !m || m.size !== e.size || m.modified !== e.modified;
   }).sort((a, b) => a.size - b.size);
-  if (g === gen) await readAll(todo, g);
+  if (g !== gen) return;
+  await readAll(todo, g);
+  if (g === gen && (changed || todo.length)) await pushIndex();
 }
 
 // ---- Reading PDFs ----
@@ -139,7 +223,7 @@ async function readAll(todo, g) {
   const st = reading = { done: 0, total: todo.length, bytes: 0, totalBytes: todo.reduce((s, e) => s + e.size, 0), start: performance.now() };
   const readers = Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
   let next = 0;
-  let saved = performance.now();
+  let saved = performance.now(), pushed = performance.now();
   showStatus();
   await Promise.all(Array.from({ length: readers }, async () => {
     const w = newPdfWorker();
@@ -151,6 +235,7 @@ async function readAll(todo, g) {
       showStatus();
       refreshSoon();
       if (performance.now() - saved > 120000) { saved = performance.now(); await call('save'); }
+      if (performance.now() - pushed > 600000) { pushed = performance.now(); await pushIndex(); }
     }
     w.destroy();
   }));
@@ -173,10 +258,11 @@ async function readOne(e, w, g) {
     task = pdfjs.getDocument({ data: await (await e.file()).arrayBuffer(), worker: w, ...DOC_OPTS });
     const doc = await task.promise;
     const info = /** @type {any} */ (await doc.getMetadata().catch(() => null))?.info;
-    if (typeof info?.Title === 'string') m.title = info.Title.trim();
     for (let p = 1; p <= doc.numPages && g === gen; p++) {
       const page = await doc.getPage(p);
-      const t = await pageText(page);
+      const tc = await page.getTextContent();
+      const t = pageText(tc.items);
+      if (p === 1) m.title = titleOf(tc.items, info?.Title);
       page.cleanup();
       if (t.trim().length < 20) m.empty++;
       pages.push(t);
@@ -192,12 +278,29 @@ async function readOne(e, w, g) {
   remember(m);
 }
 
-/** Page text, with spaces where the PDF leaves gaps and line breaks where lines end. @param {any} page */
-async function pageText(page) {
-  const tc = await page.getTextContent();
+/**
+ * A friendly name from the first page: the text set clearly larger than the rest (a heading),
+ * else the PDF's own title if it looks like a real one, else '' (the file name is used).
+ * @param {any[]} items @param {unknown} meta
+ */
+function titleOf(items, meta) {
+  const runs = items.filter((i) => i.str?.trim()).map((i) => ({ s: i.str.trim(), h: Math.hypot(i.transform[2], i.transform[3]) }));
+  const sizes = runs.map((r) => r.h).sort((a, b) => a - b);
+  const typical = sizes[Math.floor(sizes.length / 2)] || 0;
+  const max = sizes.at(-1) || 0;
+  if (max > typical * 1.25) {
+    const t = runs.filter((r) => r.h >= max * 0.85 && /\p{L}{2}/u.test(r.s)).map((r) => r.s).join(' ').replace(/\s+/g, ' ').trim();
+    if (t.length > 3) return t.slice(0, 120);
+  }
+  const m = typeof meta === 'string' ? meta.trim() : '';
+  return m.length > 3 && !/^(microsoft|untitled)|\.(docx?|pdf|xlsx?)$/i.test(m) ? m.slice(0, 120) : '';
+}
+
+/** Page text, with spaces where the PDF leaves gaps and line breaks where lines end. @param {any[]} items */
+function pageText(items) {
   let out = '';
   /** @type {any} */ let prev = null;
-  for (const it of tc.items) {
+  for (const it of items) {
     if (!('str' in it)) continue;
     if (prev && !prev.hasEOL && out && !/\s$/.test(out) && !/^\s/.test(it.str)) {
       const h = Math.hypot(it.transform[2], it.transform[3]) || 10;
@@ -264,7 +367,7 @@ function optEl(h) {
   el.append(pg, sn);
   const i = opts.length;
   opts.push({ el, hit: h });
-  el.onclick = () => { askOnce(); select(i); $('q').focus(); };
+  el.onclick = () => { askNext(); select(i); $('q').focus(); };
   el.ondblclick = () => openHit(h);
   return el;
 }
@@ -283,9 +386,12 @@ function groupEl(m, label) {
   }
   const h2 = document.createElement('h2');
   h2.textContent = m ? display(m) : 'Manual';
-  if (m) g.dataset.path = m.path;
-  const dir = m?.path.includes('/') ? m.path.slice(0, m.path.lastIndexOf('/')) : '';
-  if (dir) { const s = document.createElement('small'); s.textContent = `  ${dir}`; h2.append(s); }
+  if (m) {
+    g.dataset.path = m.path;
+    const s = document.createElement('small');
+    s.textContent = `  ${m.path}`;
+    h2.append(s);
+  }
   g.append(h2);
   g.setAttribute('aria-label', h2.textContent || '');
   return g;
@@ -388,6 +494,17 @@ async function openHit(h) {
   call('opened', { manualId: m.id });
 }
 
+/** Lets you correct a manual's name; an empty name goes back to the automatic one. @param {Hit} h */
+async function rename(h) {
+  const m = byId.get(manualOf(h.id));
+  if (!m) return;
+  const name = prompt(`Name for ${m.name}\n(leave empty to use the name found in the manual)`, display(m));
+  if (name === null) return;
+  titles = await call('rename', { manual: m, title: name.trim() });
+  render(h.id);
+  pushIndex();
+}
+
 // ---- Preview ----
 const canvas = $('pv-canvas'), markCanvas = $('pv-marks');
 /** @type {{path: string, task: any, doc: any}|null} */ let pv = null;
@@ -421,6 +538,11 @@ async function preview() {
   if (!m) return;
   shownId = h.id;
   showNote(`${display(m)}, page ${pageOf(h.id)}`, () => openHit(h), 'Open in Edge');
+  const rb = document.createElement('button');
+  rb.textContent = 'Rename';
+  rb.title = 'Give this manual a clearer name (F2)';
+  rb.onclick = () => rename(h);
+  $('pv-head').append(rb);
   const e = files.get(m.path);
   if (!e) {
     if (folder) showNote(`${display(m)}, page ${pageOf(h.id)}. Reconnect the folder to see the page.`, async () => { await fileOf(m); schedulePreview(); }, 'Reconnect');
@@ -518,7 +640,7 @@ $('q').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
   const o = opts[selected];
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
-    askOnce();
+    askNext();
     select(selected + (e.key === 'ArrowDown' ? 1 : -1));
   } else if (e.key === 'Enter') {
     e.preventDefault();
@@ -531,7 +653,10 @@ $('q').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && $('q').selectionStart === $('q').selectionEnd && o?.hit) {
     e.preventDefault();
     const m = byId.get(manualOf(o.hit.id));
-    if (m) navigator.clipboard.writeText(`${display(m)}, page ${pageOf(o.hit.id)}`);
+    if (m) navigator.clipboard.writeText(`${display(m)} (${m.name.replace(/\.pdf$/i, '')}), page ${pageOf(o.hit.id)}`);
+  } else if (e.key === 'F2' && o?.hit) {
+    e.preventDefault();
+    rename(o.hit);
   }
 });
 $('pick').onclick = $('change').onclick = async () => {
@@ -544,9 +669,10 @@ for (const id of ['pick-old', 'recheck']) {
     sync(listPicked($(id).files));
   };
 }
-$('reconnect').onclick = async () => {
-  if (folder && (await folder.requestPermission({ mode: 'read' })) === 'granted') connect();
+$('pick-data').onclick = $('data').onclick = async () => {
+  try { await useDataFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'desklamp', mode: 'readwrite' })); } catch { /* cancelled */ }
 };
+$('reconnect').onclick = askNext;
 $('reindex').onclick = async () => {
   const entries = [...files.values()];
   await resetAll();
@@ -557,14 +683,19 @@ $('reindex').onclick = async () => {
 addEventListener('resize', schedulePreview);
 
 // ---- Start ----
-await call('init'); // clears saved data first if it was made by an older, incompatible release
+titles = (await call('init')).titles; // init clears saved data first if an older, incompatible release made it
 for (const m of await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manuals').getAll())) remember(m);
-folder = (await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('folder'))) || null;
-const canPickFolder = 'showDirectoryPicker' in window;
-if (!canPickFolder) { $('pick').hidden = true; $('change').hidden = true; $('pick-old-wrap').hidden = false; }
-if (folder && (await folder.queryPermission({ mode: 'read' })) === 'granted') connect();
-else if (folder) $('reconnect').hidden = false;
-else if (!manuals.size && !files.size) $('setup').hidden = false;
-else $('recheck-wrap').hidden = false;
+folder = (await kvGet('folder')) || null;
+dataDir = (await kvGet('dataDir')) || null;
+if (!('showDirectoryPicker' in window)) {
+  for (const id of ['pick-data', 'pick', 'change', 'data']) $(id).hidden = true;
+}
+if (!folder && !manuals.size && !files.size) $('setup').hidden = false;
+else if (!folder) $('recheck-wrap').hidden = false;
+$('data-done').hidden = !dataDir;
+await showAccess();
 showStatus();
 $('q').focus();
+if ($('q').value.trim()) runSearch(); // typed before the page was ready
+await pullIndex();
+if (await granted(folder, 'read')) connect();

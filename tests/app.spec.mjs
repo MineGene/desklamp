@@ -35,22 +35,72 @@ test.beforeAll(() => {
 });
 test.afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-/** Opens the page with the older folder picker (automated browsers can't answer the newer one) and reads the manuals. */
-async function ready(page, folder = join(dir, 'Manuals')) {
+/**
+ * Stands in for DeskLamp's OneDrive folder: files live in memory, and saved files are copied to
+ * window.saved (base64) so a test can hand them to a second "PC".
+ * @param {Record<string, string>} seed base64 files already in the folder
+ */
+function fakeDataFolder(seed) {
+  const files = new Map(Object.entries(seed).map(([k, b]) => [k, { blob: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), t: 1 }]));
+  window.saved = {};
+  const dir = {
+    kind: 'directory', name: 'DeskLamp',
+    queryPermission: async () => 'granted', requestPermission: async () => 'granted', isSameEntry: async (o) => o === dir,
+    getFileHandle: async (name, o = {}) => {
+      if (!files.has(name) && !o.create) throw new DOMException('missing', 'NotFoundError');
+      return {
+        kind: 'file', name,
+        getFile: async () => new File([files.get(name)?.blob ?? ''], name, { lastModified: files.get(name)?.t ?? 0 }),
+        createWritable: async () => {
+          const parts = [];
+          return {
+            write: async (d) => { parts.push(d); },
+            close: async () => {
+              const blob = new Blob(parts);
+              files.set(name, { blob, t: Date.now() });
+              const r = new FileReader();
+              r.onload = () => { window.saved[name] = String(r.result).split(',')[1]; };
+              r.readAsDataURL(blob);
+            },
+          };
+        },
+      };
+    },
+  };
+  window.showDirectoryPicker = async () => dir;
+}
+
+/**
+ * Opens the page and reads the manuals with the older folder picker (automated browsers can't
+ * answer the newer one). With data, DeskLamp's folder is a stand-in seeded with those files.
+ * @param {import('@playwright/test').Page} page @param {string} [folder] @param {Record<string, string>} [data]
+ */
+async function ready(page, folder = join(dir, 'Manuals'), data = undefined) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.addInitScript(() => {
-    delete Object.getPrototypeOf(window).showDirectoryPicker;
-    delete window.showDirectoryPicker;
+  if (data) await page.addInitScript(fakeDataFolder, data);
+  await page.addInitScript((keepPicker) => {
+    if (!keepPicker) {
+      delete Object.getPrototypeOf(window).showDirectoryPicker;
+      delete window.showDirectoryPicker;
+    }
     window.copied = [];
     navigator.clipboard.writeText = async (t) => { window.copied.push(t); };
     // Record what gets opened: the test browser has no PDF viewer, so the new tab itself may stay blank.
     window.opened = [];
     const open = window.open.bind(window);
     window.open = (url, ...rest) => { window.opened.push(String(url)); return open(url, ...rest); };
-  });
+    window.progress = [];
+    new MutationObserver(() => window.progress.push(document.querySelector('#progress')?.textContent)).observe(document, { subtree: true, childList: true, characterData: true });
+  }, !!data);
   await page.goto(PAGE);
+  await expect(page.locator('#setup')).toBeVisible();
+  if (data) {
+    await page.locator('#pick-data').click();
+    await expect(page.locator('#data-done')).toBeVisible();
+  }
   await page.locator('#pick-old').setInputFiles(folder);
+  await expect(page.locator('#setup')).toBeHidden();
   await expect(page.locator('#count')).toContainText(`${READABLE} manuals`, { timeout: 30000 });
   await expect(page.locator('#progress')).toBeEmpty();
   return errors;
@@ -105,7 +155,7 @@ test('keyboard: arrows move, Enter opens the page, Ctrl+C copies, Esc clears', a
   await search(page, '45-1120');
   await expect(page.locator('#results .top .opt')).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('Control+c');
-  expect(await page.evaluate(() => window.copied)).toEqual(['Hydraulic Pump HP-200, page 2']);
+  expect(await page.evaluate(() => window.copied)).toEqual(['HP-200 Hydraulic Pump Overhaul (Hydraulic Pump HP-200), page 2']);
   await Promise.all([page.waitForEvent('popup'), page.keyboard.press('Enter')]);
   expect(await page.evaluate(() => window.opened)).toEqual([expect.stringMatching(/^blob:.*#page=2$/)]);
   await search(page, 'gear');
@@ -131,7 +181,7 @@ test('shows 3 pages per manual and "Show all" expands in place', async ({ page }
 test('preview draws the page and highlights the words', async ({ page }) => {
   await ready(page);
   await search(page, 'MS28775-228');
-  await expect(page.locator('#pv-head')).toContainText('Hydraulic Pump HP-200, page 3');
+  await expect(page.locator('#pv-head')).toContainText('HP-200 Hydraulic Pump Overhaul, page 3');
   await expect(page.locator('#pv-canvas')).toBeVisible();
   await expect.poll(() => page.evaluate(() => {
     const c = document.querySelector('#pv-marks');
@@ -164,8 +214,9 @@ test('remembers the index after reopening, and re-reads only changed manuals', a
   writeFileSync(join(folder, 'New Manual.pdf'), makePdf([['Brake caliper rebuild']], 'Brakes'));
   await page.keyboard.press('Escape');
   await page.locator('#recheck').setInputFiles(folder);
-  await expect(page.locator('#count')).toContainText(`${READABLE} manuals, `);
+  await expect.poll(() => page.evaluate(() => window.progress.includes('Reading manuals: 2 of 2'))).toBe(true);
   await expect(page.locator('#progress')).toBeEmpty();
+  await expect(page.locator('#count')).toContainText(`${READABLE} manuals, `);
   await search(page, '88-4400');
   expect(await topHit(page)).toBe('Valve Assembly.pdf p2');
   await search(page, '77-3300');
@@ -174,4 +225,35 @@ test('remembers the index after reopening, and re-reads only changed manuals', a
   expect(await topHit(page)).toBe('New Manual.pdf p1');
   await search(page, 'landing');
   await expect(page.locator('.group[data-path="Landing Gear.pdf"]')).toHaveCount(0);
+});
+
+test('a second PC loads the index from DeskLamp\'s folder instead of reading every manual', async ({ browser }) => {
+  const pcA = await (await browser.newContext()).newPage();
+  await ready(pcA, join(dir, 'Manuals'), {});
+  await expect.poll(() => pcA.evaluate(() => Object.keys(window.saved))).toEqual(['desklamp-index.gz']);
+  const saved = await pcA.evaluate(() => window.saved);
+
+  const pcB = await (await browser.newContext()).newPage();
+  const errors = await ready(pcB, join(dir, 'Manuals'), saved);
+  expect(await pcB.evaluate(() => window.progress.filter((t) => t?.startsWith('Reading')))).toEqual([]);
+  await search(pcB, '45-1120');
+  expect(await topHit(pcB)).toBe('Hydraulic Pump HP-200.pdf p2');
+  expect(errors).toEqual([]);
+});
+
+test('shows the name from the first page, and a name you give it is kept and searchable', async ({ page }) => {
+  await ready(page);
+  await search(page, 'accumulator servicing');
+  expect(await topHit(page)).toBe('DOC-11-MA-0008.pdf p1');
+  await expect(page.locator('#results .top h2')).toHaveText('Hydraulic Accumulator Servicing  DOC-11-MA-0008.pdf');
+  await search(page, 'nitrogen');
+  page.once('dialog', (d) => d.accept('Accumulator precharge card'));
+  await page.keyboard.press('F2');
+  await expect(page.locator('#results .top h2')).toHaveText('Accumulator precharge card  DOC-11-MA-0008.pdf');
+  await search(page, 'precharge card');
+  expect(await topHit(page)).toMatch(/^DOC-11-MA-0008\.pdf p/);
+  await page.reload();
+  await expect(page.locator('#count')).toContainText(`${READABLE} manuals`);
+  await search(page, 'nitrogen');
+  await expect(page.locator('#results .top h2')).toHaveText('Accumulator precharge card  DOC-11-MA-0008.pdf');
 });

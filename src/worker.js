@@ -19,6 +19,8 @@ let ms = new Index(OPTIONS);
 let dirty = false;
 /** @type {Map<number, number>} manual id -> times opened */
 let opens = new Map();
+/** @type {Record<string, string>} file path -> name given by the user */
+let titles = {};
 
 /** @param {any} m manual record: discard its pages from the index */
 function discard(m) {
@@ -43,12 +45,13 @@ const handlers = {
   async init() {
     const json = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('index'));
     opens = new Map((await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('opens'))) || []);
+    titles = (await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('titles'))) || {};
     const format = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('format'));
     if (json && format === FORMAT) {
-      try { ms = Index.loadJSON(json, OPTIONS); return { pages: ms.documentCount }; } catch { /* rebuild below */ }
+      try { ms = Index.loadJSON(json, OPTIONS); return { pages: ms.documentCount, titles }; } catch { /* rebuild below */ }
     }
     await handlers.reset();
-    return { pages: 0 };
+    return { pages: 0, titles };
   },
 
   /** @param {{manual: any, pages: string[]}} a */
@@ -61,7 +64,7 @@ const handlers = {
       pages.forEach((text, i) => s.put(text, manual.id * PAGE_ID + i + 1));
       t.objectStore('manuals').put(manual, manual.path);
     });
-    const title = `${manual.title} ${manual.name}`;
+    const title = `${titles[manual.path] || ''} ${manual.title} ${manual.name}`;
     ms.addAll(pages.map((text, i) => ({ id: manual.id * PAGE_ID + i + 1, title, text })));
     dirty = true;
   },
@@ -94,6 +97,68 @@ const handlers = {
       t.objectStore('kv').put(json, 'index');
       t.objectStore('kv').put(FORMAT, 'format');
     });
+  },
+
+  /**
+   * Everything another PC needs, as one gzip file: settings, the index, manuals and page text.
+   * One JSON value per line; text inside JSON never holds a raw line break.
+   */
+  async exportBlob() {
+    const manuals = await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manuals').getAll());
+    /** @type {any[]} */ let keys = [];
+    /** @type {string[]} */ let texts = [];
+    await tx(db, 'pages', 'readonly', (t) => {
+      const s = t.objectStore('pages');
+      s.getAllKeys().onsuccess = (e) => { keys = /** @type {any} */ (e.target).result; };
+      s.getAll().onsuccess = (e) => { texts = /** @type {any} */ (e.target).result; };
+    });
+    const parts = [JSON.stringify({ format: FORMAT, settings: { opens: [...opens], titles } }), '\n', JSON.stringify(ms), '\n', JSON.stringify(manuals), '\n'];
+    for (let i = 0; i < keys.length; i++) parts.push(JSON.stringify([keys[i], texts[i]]), '\n');
+    return new Response(new Blob(parts).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+  },
+
+  /** Replaces this PC's index with one saved by exportBlob. Returns the manuals, or null if unusable. @param {{blob: Blob}} a */
+  async importBlob({ blob }) {
+    const lines = (await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text()).split('\n');
+    const meta = JSON.parse(lines[0]);
+    if (meta.format !== FORMAT) return null;
+    const next = Index.loadJSON(lines[1], OPTIONS);
+    const manuals = JSON.parse(lines[2]);
+    await handlers.reset();
+    for (let i = 3; i < lines.length; i += 2000) {
+      await tx(db, 'pages', 'readwrite', (t) => {
+        const s = t.objectStore('pages');
+        for (const line of lines.slice(i, i + 2000)) {
+          if (!line) continue;
+          const [id, text] = JSON.parse(line);
+          s.put(text, id);
+        }
+      });
+    }
+    opens = new Map(meta.settings?.opens || []);
+    titles = meta.settings?.titles || {};
+    await tx(db, ['manuals', 'kv'], 'readwrite', (t) => {
+      for (const m of manuals) t.objectStore('manuals').put(m, m.path);
+      t.objectStore('kv').put(lines[1], 'index');
+      t.objectStore('kv').put(FORMAT, 'format');
+      t.objectStore('kv').put([...opens], 'opens');
+      t.objectStore('kv').put(titles, 'titles');
+    });
+    ms = next;
+    dirty = false;
+    return manuals;
+  },
+
+  /** Sets (or with '' clears) the name you gave a manual, and makes it searchable. @param {{manual: any, title: string}} a */
+  async rename({ manual, title }) {
+    if (title) titles[manual.path] = title;
+    else delete titles[manual.path];
+    await tx(db, 'kv', 'readwrite', (t) => t.objectStore('kv').put(titles, 'titles'));
+    const ids = Array.from({ length: manual.pages }, (_, i) => manual.id * PAGE_ID + i + 1);
+    const t = await texts(ids);
+    await handlers.add({ manual, pages: ids.map((id) => t.get(id) ?? '') });
+    await handlers.save();
+    return titles;
   },
 
   /** @param {{manualId: number}} a */

@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /**
- * A minimal PDF: each page is lines of Helvetica text.
+ * A minimal PDF: each page is lines of Helvetica text; a line starting "# " is a large heading.
  * @param {string[][]} pages @param {string} title @returns {Buffer}
  */
 export function makePdf(pages, title) {
@@ -11,7 +11,8 @@ export function makePdf(pages, title) {
   const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'];
   const kids = [];
   for (const lines of pages) {
-    const body = `BT /F1 11 Tf 14 TL 50 790 Td ${lines.map((l) => `(${esc(l)}) Tj T*`).join(' ')} ET`;
+    const line = (/** @type {string} */ l) => (l.startsWith('# ') ? `/F1 20 Tf (${esc(l.slice(2))}) Tj T* /F1 11 Tf` : `(${esc(l)}) Tj T*`);
+    const body = `BT /F1 11 Tf 22 TL 50 790 Td ${lines.map(line).join(' ')} ET`;
     objs.push(`<< /Length ${Buffer.byteLength(body, 'latin1')} >>\nstream\n${body}\nendstream`);
     objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${objs.length} 0 R >>`);
     kids.push(`${objs.length} 0 R`);
@@ -73,6 +74,13 @@ export const MANUALS = {
   'sub/Electrical Wiring.pdf': {
     title: 'Electrical Wiring',
     pages: [['Wire harness W-1234-A', 'Connector J12 pin 7', 'Break room café notes']],
+  },
+  'DOC-11-MA-0008.pdf': {
+    title: 'DOC-11-MA-0008',
+    pages: [
+      ['Confidential and proprietary', '# Hydraulic Accumulator Servicing', 'Document No. DOC-11-MA-0008'],
+      ['Precharge the accumulator to 1500 psi with dry nitrogen.'],
+    ],
   },
   'broken.pdf': 'this is not a PDF',
 };

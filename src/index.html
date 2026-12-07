@@ -15,10 +15,15 @@
 </header>
 <main>
   <section id="setup" hidden>
-    <h1>Choose your manuals folder</h1>
-    <p>DeskLamp reads every PDF in the folder once on this PC, then only new or changed ones. You can search while it reads. Nothing leaves this PC.</p>
-    <button id="pick" class="accent">Choose folder</button>
-    <label id="pick-old-wrap" hidden>Choose folder <input id="pick-old" type="file" webkitdirectory></label>
+    <h1>Set up DeskLamp on this PC</h1>
+    <p>Two folders, once per PC. Nothing leaves this PC except the index file DeskLamp saves in its own folder.</p>
+    <ol>
+      <li><b>DeskLamp's folder</b>, the OneDrive folder this page is in. The index is kept there, so other PCs are ready in seconds.
+        <br><button id="pick-data" class="accent">Choose DeskLamp's folder</button> <span id="data-done" hidden>✓</span></li>
+      <li><b>Manuals folder.</b> New or changed manuals are read in the background; you can search meanwhile.
+        <br><button id="pick" class="accent">Choose manuals folder</button>
+        <label id="pick-old-wrap">or the older way, which asks every visit: <input id="pick-old" type="file" webkitdirectory></label></li>
+    </ol>
   </section>
   <section id="list" aria-label="Results">
     <div id="results" role="listbox" aria-label="Results"></div>
@@ -34,9 +39,10 @@
   <span id="progress"></span>
   <details id="problems" hidden><summary></summary><ul></ul></details>
   <span class="grow"></span>
-  <button id="reconnect" hidden>Reconnect folder</button>
+  <button id="reconnect" hidden>Allow folder access</button>
   <label id="recheck-wrap" hidden>Check folder <input id="recheck" type="file" webkitdirectory></label>
-  <button id="change">Change folder</button>
+  <button id="data">DeskLamp folder</button>
+  <button id="change">Manuals folder</button>
   <button id="reindex">Reindex</button>
 </footer>
 <script type="x-lib" id="lib-pdf">/*PDFJS*/</script>
