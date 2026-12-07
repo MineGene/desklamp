@@ -1,0 +1,18 @@
+{
+  "name": "desklamp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc -p .",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "minisearch": "7.2.0",
+    "pdfjs-dist": "6.5.438"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "typescript": "7.0.2"
+  }
+}

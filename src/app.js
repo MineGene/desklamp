@@ -1,0 +1,865 @@
+// The page: folder access, reading PDFs, results (Top Hit, grouped by manual), preview and keys.
+// Uses the globals from search.js, which loads first.
+export {};
+
+/** @typedef {{path: string, name: string, size: number, modified: number, file: () => Promise<File>}} Entry */
+/**
+ * @typedef {{id: number, path: string, name: string, title: string, size: number, modified: number, pages: number, empty: number,
+ *   error?: string, rev?: string, sections?: any[][], detected?: boolean, printed?: string[]}} Manual
+ */
+/** @typedef {{id: number, tier: number, terms: string[]}} Hit */
+/** @typedef {FileSystemDirectoryHandle & {queryPermission(o: object): Promise<string>, requestPermission(o: object): Promise<string>}} Folder */
+/** @typedef {{hits: Hit[], snippets: Record<number, {t: string, m: number[][]}>, pq: Query, total: number}} Results */
+
+const $ = (/** @type {string} */ id) => /** @type {any} */ (document.getElementById(id));
+const libUrl = (/** @type {string} */ id) => URL.createObjectURL(new Blob([$(id).textContent], { type: 'text/javascript' }));
+
+/** @type {typeof import('pdfjs-dist')} */
+const pdfjs = await import(libUrl('lib-pdf'));
+const pdfWorkerUrl = libUrl('lib-pdf-worker');
+const newPdfWorker = () => new pdfjs.PDFWorker({ port: /** @type {any} */ (new Worker(pdfWorkerUrl)) });
+const DOC_OPTS = { isEvalSupported: false, enableXfa: false, stopAtErrors: false, useWasm: false };
+const db = openDb();
+const pageOf = (/** @type {number} */ id) => id % PAGE_ID;
+const manualOf = (/** @type {number} */ id) => Math.floor(id / PAGE_ID);
+/**
+ * Your corrections (by file path) and plain names for document types, shared with other PCs.
+ * @type {{fixes: Record<string, {title?: string, rev?: string, type?: string}>, typeNames: Record<string, string>}}
+ */
+let settings = { fixes: {}, typeNames: {} };
+const fixOf = (/** @type {Manual} */ m) => settings.fixes[m.path] || {};
+/** A manual's friendly name: your name for it, else the heading on its first page, else its file name. */
+const display = (/** @type {Manual} */ m) => fixOf(m).title || m.title || m.name.replace(/\.pdf$/i, '');
+const revOf = (/** @type {Manual} */ m) => fixOf(m).rev || m.rev || '';
+/** Document type code from file names like XX-YY-07-FO-0004 (two letters after a two-digit group). */
+const autoType = (/** @type {Manual} */ m) => m.name.match(/-\d{2}-([A-Za-z]{2,3})-\d/)?.[1].toUpperCase() || '';
+const typeOf = (/** @type {Manual} */ m) => fixOf(m).type || autoType(m);
+const typeName = (/** @type {string} */ code) => settings.typeNames[code] || code;
+
+// ---- Index worker ----
+const indexer = new Worker(libUrl('lib-index-worker'));
+let callNo = 0;
+/** @type {Map<number, {resolve: (v: any) => void, reject: (e: Error) => void}>} */
+const pending = new Map();
+indexer.onmessage = ({ data }) => {
+  const p = pending.get(data.id);
+  pending.delete(data.id);
+  if (data.error) p?.reject(new Error(data.error));
+  else p?.resolve(data.result);
+};
+/** @param {string} type @param {object} [args] @returns {Promise<any>} */
+const call = (type, args = {}) => new Promise((resolve, reject) => {
+  const id = ++callNo;
+  pending.set(id, { resolve, reject });
+  indexer.postMessage({ id, type, ...args });
+});
+
+// ---- State ----
+/** @type {Map<string, Manual>} */ const manuals = new Map();
+/** @type {Map<number, Manual>} */ const byId = new Map();
+/** @type {Map<string, Entry>} */ let files = new Map();
+/** @type {Folder|null} */ let folder = null;
+let nextId = 1;
+let gen = 0; // bumped by Reindex so older reading stops
+/** @type {{done: number, total: number, bytes: number, totalBytes: number, start: number}|null} */
+let reading = null;
+/** @type {Results|null} */ let res = null;
+/** @type {{el: HTMLElement, hit?: Hit, more?: number}[]} */ let opts = [];
+let selected = 0;
+/** @type {Set<number>} */ const expanded = new Set();
+let typeFilter = '*';
+
+const remember = (/** @type {Manual} */ m) => { manuals.set(m.path, m); byId.set(m.id, m); nextId = Math.max(nextId, m.id + 1); };
+
+// ---- Folder ----
+/** @param {FileSystemDirectoryHandle} dir @param {string} path @param {Entry[]} out @returns {Promise<Entry[]>} */
+async function listFolder(dir, path = '', out = []) {
+  for await (const h of /** @type {any} */ (dir).values()) {
+    if (h.kind === 'directory') await listFolder(h, `${path}${h.name}/`, out);
+    else if (/\.pdf$/i.test(h.name)) {
+      const f = await h.getFile();
+      out.push({ path: path + h.name, name: h.name, size: f.size, modified: f.lastModified, file: () => h.getFile() });
+    }
+  }
+  return out;
+}
+
+/** Files from the older folder picker, which asks on every visit. @param {FileList} list @returns {Entry[]} */
+const listPicked = (list) => [...list].filter((f) => /\.pdf$/i.test(f.name)).map((f) => ({
+  path: f.webkitRelativePath.split('/').slice(1).join('/') || f.name, name: f.name, size: f.size, modified: f.lastModified, file: async () => f,
+}));
+
+/** A manual's file, asking to reconnect the folder if needed (call from a click or key). @param {Manual} m */
+async function fileOf(m) {
+  const e = files.get(m.path);
+  if (e) return e.file();
+  if (!folder) { showNote('Choose the folder again to open manuals.'); return null; }
+  if ((await folder.requestPermission({ mode: 'read' })) !== 'granted') return null;
+  connect();
+  /** @type {any} */ let h = folder;
+  const parts = m.path.split('/');
+  for (const p of parts.slice(0, -1)) h = await h.getDirectoryHandle(p);
+  return (await h.getFileHandle(parts.at(-1))).getFile();
+}
+
+// ---- Index folder (shared through OneDrive) ----
+// The index is kept in Edge on each PC for speed, and copied to a file in a OneDrive folder
+// so another PC can load it in seconds instead of reading every manual again.
+const DATA_FILE = 'desklamp-index.gz';
+/** @type {Folder|null} */ let dataDir = null;
+const kvGet = (/** @type {string} */ k) => tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get(k));
+const kvPut = (/** @type {string} */ k, /** @type {any} */ v) => tx(db, 'kv', 'readwrite', (t) => t.objectStore('kv').put(v, k)).catch(() => {});
+/** @param {Folder|null} d @param {'read'|'readwrite'} mode */
+const granted = async (d, mode) => !!d && (await d.queryPermission({ mode })) === 'granted';
+
+/** Loads the shared index if another PC saved a newer one, then checks the manuals folder. */
+let pulling = Promise.resolve(false);
+/** @param {boolean} [always] load even if this PC already has that version */
+async function pullIndex(always = false) {
+  pulling = loadShared(always); // set before any wait, so a manuals check started meanwhile waits for it
+  if (!(await pulling)) return;
+  if (await granted(folder, 'read')) connect();
+  else if (files.size) sync([...files.values()]);
+}
+
+/** @param {boolean} always @returns {Promise<boolean>} whether a newer index was loaded */
+async function loadShared(always) {
+  if (!(await granted(dataDir, 'readwrite'))) return false;
+  /** @type {File} */ let f;
+  try { f = await (await /** @type {Folder} */ (dataDir).getFileHandle(DATA_FILE)).getFile(); } catch { await pushIndex(); return false; }
+  if (!always && f.lastModified <= ((await kvGet('syncedAt')) || 0)) return false;
+  gen++;
+  reading = null;
+  $('progress').textContent = 'Loading the index from OneDrive…';
+  const list = await call('importBlob', { blob: f });
+  if (list) {
+    settings = (await call('init')).settings;
+    manuals.clear();
+    byId.clear();
+    nextId = 1;
+    list.forEach(remember);
+    await kvPut('syncedAt', f.lastModified);
+  }
+  showStatus();
+  refreshSoon(true);
+  return true;
+}
+
+/** Saves the index to the OneDrive folder. */
+async function pushIndex() {
+  if (!(await granted(dataDir, 'readwrite'))) return;
+  const blob = await call('exportBlob');
+  const h = await /** @type {Folder} */ (dataDir).getFileHandle(DATA_FILE, { create: true });
+  const w = await h.createWritable();
+  await w.write(blob);
+  await w.close();
+  await kvPut('syncedAt', (await h.getFile()).lastModified);
+}
+
+// ---- Folder access ----
+/**
+ * Edge asks again for folder access each time a local page is opened. Rather than a separate
+ * button press, each click or key press on a result asks for the next folder still waiting.
+ */
+/** @type {Set<Folder>} */ const declined = new Set();
+async function askNext() {
+  for (const [d, mode] of /** @type {[Folder|null, 'read'|'readwrite'][]} */ ([[dataDir, 'readwrite'], [folder, 'read']])) {
+    if (!d || declined.has(d) || (await granted(d, mode))) continue;
+    if ((await d.requestPermission({ mode })) !== 'granted') declined.add(d);
+    else if (d === dataDir) await pullIndex();
+    else connect();
+    break;
+  }
+  await showAccess();
+}
+
+/** Shows the Allow button while a folder still needs permission. */
+async function showAccess() {
+  $('reconnect').hidden = !((dataDir && !(await granted(dataDir, 'readwrite'))) || (folder && !(await granted(folder, 'read'))));
+}
+
+async function connect() {
+  if (!folder) return;
+  await showAccess();
+  $('progress').textContent = 'Checking for new or changed manuals…';
+  await sync(await listFolder(folder));
+}
+
+/** Remembers a folder handle for next time; skipped quietly where it can't be stored. @param {string} k @param {any} h */
+const keep = (k, h) => kvPut(k, h);
+
+/** @param {Folder} h */
+async function useFolder(h) {
+  if (folder && !(await folder.isSameEntry(h))) await resetAll();
+  folder = h;
+  await keep('folder', h);
+  $('setup').hidden = true;
+  await connect();
+}
+
+/** @param {Folder} h */
+async function useDataFolder(h) {
+  dataDir = h;
+  const loading = pullIndex(true);
+  $('data-done').hidden = false;
+  await keep('dataDir', h);
+  await loading;
+}
+
+/** Brings the index up to date with the folder: read new or changed manuals, drop deleted ones. @param {Entry[]} entries */
+async function sync(entries) {
+  await pulling; // a shared index being loaded may already cover these manuals
+  const g = gen;
+  files = new Map(entries.map((e) => [e.path, e]));
+  schedulePreview();
+  let changed = false;
+  for (const m of [...manuals.values()]) {
+    if (!files.has(m.path)) {
+      await call('remove', { manual: m });
+      manuals.delete(m.path);
+      byId.delete(m.id);
+      changed = true;
+    }
+  }
+  const todo = entries.filter((e) => {
+    const m = manuals.get(e.path);
+    return !m || m.size !== e.size || m.modified !== e.modified;
+  }).sort((a, b) => a.size - b.size);
+  if (g !== gen) return;
+  await readAll(todo, g);
+  if (g === gen && (changed || todo.length)) await pushIndex();
+}
+
+// ---- Reading PDFs ----
+/** @param {Entry[]} todo @param {number} g */
+async function readAll(todo, g) {
+  if (!todo.length) { await call('save'); showStatus(); return; }
+  const st = reading = { done: 0, total: todo.length, bytes: 0, totalBytes: todo.reduce((s, e) => s + e.size, 0), start: performance.now() };
+  const readers = Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1));
+  let next = 0;
+  let saved = performance.now(), pushed = performance.now();
+  showStatus();
+  await Promise.all(Array.from({ length: readers }, async () => {
+    const w = newPdfWorker();
+    while (next < todo.length && g === gen) {
+      const e = todo[next++];
+      await readOne(e, w, g);
+      st.done++;
+      st.bytes += e.size;
+      showStatus();
+      refreshSoon();
+      if (performance.now() - saved > 120000) { saved = performance.now(); await call('save'); }
+      if (performance.now() - pushed > 600000) { pushed = performance.now(); await pushIndex(); }
+    }
+    w.destroy();
+  }));
+  if (g !== gen) return;
+  reading = null;
+  await call('save');
+  showStatus();
+  refreshSoon(true);
+}
+
+/** @param {Entry} e @param {any} w @param {number} g */
+async function readOne(e, w, g) {
+  const old = manuals.get(e.path);
+  /** @type {Manual} */
+  const m = { id: old?.id ?? nextId++, path: e.path, name: e.name, title: '', size: e.size, modified: e.modified, pages: 0, empty: 0 };
+  /** @type {string[]} */
+  const pages = [];
+  let task = null;
+  try {
+    task = pdfjs.getDocument({ data: await (await e.file()).arrayBuffer(), worker: w, ...DOC_OPTS });
+    const doc = await task.promise;
+    const info = /** @type {any} */ (await doc.getMetadata().catch(() => null))?.info;
+    m.sections = await sectionsOf(doc);
+    m.detected = !m.sections.length;
+    m.printed = [];
+    for (let p = 1; p <= doc.numPages && g === gen; p++) {
+      const page = await doc.getPage(p);
+      const tc = await page.getTextContent();
+      const t = pageText(tc.items);
+      if (p === 1) m.title = titleOf(tc.items, info?.Title);
+      if (p <= 2 && !m.rev) m.rev = revisionOf(t, e.name);
+      m.printed.push(printedPage(t, doc.numPages));
+      if (m.detected && m.sections.length < 500) for (const [depth, title] of headingsOf(tc.items)) m.sections.push([p, depth, title]);
+      page.cleanup();
+      if (t.trim().length < 20) m.empty++;
+      pages.push(t);
+    }
+  } catch (err) {
+    m.error = /** @type {any} */ (err)?.name === 'PasswordException' ? 'password protected' : 'could not be read';
+  } finally {
+    task?.destroy();
+  }
+  if (g !== gen) return;
+  m.pages = pages.length;
+  if (!m.sections?.length) { delete m.sections; delete m.detected; }
+  // Trust printed page numbers only when most pages show them with the same total.
+  const totals = (m.printed || []).map((x) => x.split(' of ')[1]).filter(Boolean);
+  const total = totals.sort((a, b) => totals.filter((t) => t === b).length - totals.filter((t) => t === a).length)[0];
+  if (total && totals.filter((t) => t === total).length >= Math.max(2, m.pages / 2)) {
+    m.printed = (m.printed || []).map((x) => (x.endsWith(` of ${total}`) ? x : ''));
+  } else delete m.printed;
+  await call('add', { manual: m, pages });
+  remember(m);
+}
+
+/**
+ * A friendly name from the first page: the text set clearly larger than the rest (a heading),
+ * skipping a short banner above it, else the PDF's own title if it looks like a real one,
+ * else '' (the file name is used).
+ * @param {any[]} items @param {unknown} meta
+ */
+function titleOf(items, meta) {
+  const runs = items.filter((i) => i.str?.trim()).map((i) => ({ s: i.str.trim(), h: Math.round(Math.hypot(i.transform[2], i.transform[3])) }));
+  const sizes = runs.map((r) => r.h).sort((a, b) => a - b);
+  const typical = sizes[Math.floor(sizes.length / 10)] || 0; // body text: near the small end
+  const groups = [...new Set(sizes)].filter((h) => h > typical * 1.25).sort((a, b) => b - a)
+    .map((h) => runs.filter((r) => r.h === h).map((r) => r.s).join(' ').replace(/\s+/g, ' ').trim())
+    .filter((t) => /\p{L}{2}/u.test(t) && !/^(confidential|restricted|proprietary)\b/i.test(t));
+  const words = (/** @type {string} */ t) => t.split(' ').length;
+  const t = groups.length > 1 && words(groups[0]) <= 3 ? groups[1] : groups[0];
+  if (t && t.length > 3) return t.slice(0, 120);
+  const m = typeof meta === 'string' ? meta.trim() : '';
+  return m.length > 3 && !/^(microsoft|untitled)|\.(docx?|pdf|xlsx?)$/i.test(m) ? m.slice(0, 120) : '';
+}
+
+/**
+ * The manual's bookmarks as [page, depth, title], in page order (up to 500).
+ * @param {any} doc
+ */
+async function sectionsOf(doc) {
+  /** @type {any[][]} */
+  const out = [];
+  /** @param {any[]} items @param {number} depth */
+  const walk = async (items, depth) => {
+    for (const it of items || []) {
+      if (out.length >= 500) return;
+      try {
+        const dest = typeof it.dest === 'string' ? await doc.getDestination(it.dest) : it.dest;
+        const ref = Array.isArray(dest) ? dest[0] : null;
+        const page = ref === null ? 0 : typeof ref === 'number' ? ref + 1 : (await doc.getPageIndex(ref)) + 1;
+        if (page && it.title?.trim()) out.push([page, depth, it.title.trim().replace(/\s+/g, ' ')]);
+      } catch { /* bookmark without a usable page */ }
+      if (depth < 3) await walk(it.items, depth + 1);
+    }
+  };
+  await walk(await doc.getOutline().catch(() => null), 0);
+  return out.sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * Numbered headings on a page ("3.4 Removal") set larger than its body text, as [depth, title].
+ * Used for manuals without bookmarks.
+ * @param {any[]} items
+ */
+function headingsOf(items) {
+  /** @type {Map<number, {h: number, t: string}>} */
+  const lines = new Map();
+  /** @type {Map<number, number>} */
+  const chars = new Map();
+  for (const it of items) {
+    if (!it.str?.trim()) continue;
+    const h = Math.round(Math.hypot(it.transform[2], it.transform[3]));
+    chars.set(h, (chars.get(h) || 0) + it.str.length);
+    const y = Math.round(it.transform[5] / 2);
+    const l = lines.get(y) || { h: 0, t: '' };
+    l.h = Math.max(l.h, h);
+    l.t += `${l.t ? ' ' : ''}${it.str.trim()}`;
+    lines.set(y, l);
+  }
+  const body = [...chars].sort((a, b) => b[1] - a[1])[0]?.[0] || 0;
+  /** @type {[number, string][]} */
+  const out = [];
+  for (const l of lines.values()) {
+    const m = l.h >= body * 1.15 && l.t.replace(/\s+/g, ' ').match(/^((\d{1,2})(\.\d{1,2}){0,3})\.?\s+(\p{Lu}[\p{L}\p{N} ,&/()'-]{2,80})$/u);
+    if (m) out.push([m[1].split('.').length - 1, `${m[1]} ${m[4].trim()}`]);
+  }
+  return out;
+}
+
+/**
+ * The revision, from the footer ("<document number> B 1/5") or a "Revision"/"Version" label.
+ * @param {string} text @param {string} file
+ */
+function revisionOf(text, file) {
+  const code = file.replace(/\.pdf$/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const foot = text.match(new RegExp(`${code}\\s+([A-Z0-9]{1,3})\\s+\\d+\\s*/\\s*\\d+`));
+  const value = '([A-Z]{1,2}\\d{0,2}|\\d{1,3}(?:\\.\\d{1,2})?)\\b';
+  const label = text.match(new RegExp(`\\b(?:rev|revision)\\b\\s*(?:no\\.?|number)?\\s*[:.]?\\s*${value}`, 'i')) ||
+    text.match(new RegExp(`\\b(?:version|issue)\\s*(?:no\\.?|number)?\\s*:\\s*${value}`, 'i'));
+  return (foot?.[1] || label?.[1] || '').toUpperCase();
+}
+
+/**
+ * The page number printed on the page ("3 of 10", "3/10"), if it fits the manual's length.
+ * @param {string} text @param {number} pages
+ */
+function printedPage(text, pages) {
+  const ends = `${text.slice(0, 300)}\n${text.slice(-400)}`;
+  for (const m of ends.matchAll(/\b(?:page\s*)?(\d{1,4})\s*(?:of|\/)\s*(\d{1,4})\b/gi)) {
+    const x = Number(m[1]), y = Number(m[2]);
+    if (x >= 1 && x <= y && Math.abs(y - pages) <= Math.max(5, pages * 0.2)) return `${x} of ${y}`;
+  }
+  return '';
+}
+
+/** Page text, with spaces where the PDF leaves gaps and line breaks where lines end. @param {any[]} items */
+function pageText(items) {
+  let out = '';
+  /** @type {any} */ let prev = null;
+  for (const it of items) {
+    if (!('str' in it)) continue;
+    if (prev && !prev.hasEOL && out && !/\s$/.test(out) && !/^\s/.test(it.str)) {
+      const h = Math.hypot(it.transform[2], it.transform[3]) || 10;
+      const gap = it.transform[4] - (prev.transform[4] + prev.width);
+      if (Math.abs(it.transform[5] - prev.transform[5]) > h / 2 || gap > h * 0.15) out += ' ';
+    }
+    out += it.str + (it.hasEOL ? '\n' : '');
+    prev = it;
+  }
+  return out;
+}
+
+// ---- Search and results ----
+let busy = false, again = false, lastRefresh = 0;
+async function runSearch(keepId = 0) {
+  if (busy) { again = true; return; }
+  busy = true;
+  do {
+    again = false;
+    const q = $('q').value;
+    const r = q.trim() ? await call('search', { q }) : null;
+    if (again) continue;
+    const keep = keepId && r?.hits.findIndex((/** @type {Hit} */ h) => h.id === keepId);
+    res = r;
+    if (!keepId) expanded.clear();
+    render(keep && keep > 0 ? keepId : 0);
+  } while (again);
+  busy = false;
+}
+
+/** While reading, update the results now and then so new manuals show up. @param {boolean} [now] */
+function refreshSoon(now = false) {
+  if (!$('q').value.trim() || (!now && performance.now() - lastRefresh < 3000)) return;
+  lastRefresh = performance.now();
+  runSearch(opts[selected]?.hit?.id || -1);
+}
+
+/** @param {HTMLElement} el @param {{t: string, m: number[][]}|undefined} s */
+function fillSnippet(el, s) {
+  if (!s) { el.textContent = ''; return; }
+  let at = 0;
+  for (const [a, b] of s.m) {
+    el.append(s.t.slice(at, a));
+    const mk = document.createElement('mark');
+    mk.textContent = s.t.slice(a, b);
+    el.append(mk);
+    at = b;
+  }
+  el.append(s.t.slice(at));
+}
+
+/** @param {Hit} h */
+function optEl(h) {
+  const el = document.createElement('div');
+  el.className = 'opt';
+  el.setAttribute('role', 'option');
+  el.id = `r${h.id}`;
+  const pg = document.createElement('div');
+  pg.className = 'pg';
+  const m = byId.get(manualOf(h.id));
+  const n = pageOf(h.id);
+  const printed = m?.printed?.[n - 1];
+  const section = sectionAt(m?.sections, n) && `${m?.detected ? '≈ ' : ''}${sectionAt(m?.sections, n)}`;
+  pg.textContent = [`Page ${n}${printed ? ` (printed ${printed})` : ''}`, section, ['', 'some words', 'all words', 'exact phrase'][h.tier]].filter(Boolean).join(' · ');
+  const sn = document.createElement('div');
+  sn.className = 'sn';
+  fillSnippet(sn, res?.snippets[h.id]);
+  el.append(pg, sn);
+  const i = opts.length;
+  opts.push({ el, hit: h });
+  el.onclick = () => { askNext(); select(i); $('q').focus(); };
+  el.ondblclick = () => openHit(h);
+  return el;
+}
+
+/** @param {Manual|undefined} m @param {string} [label] */
+function groupEl(m, label) {
+  const g = document.createElement('div');
+  g.className = 'group';
+  g.setAttribute('role', 'group');
+  if (label) {
+    g.classList.add('top');
+    const l = document.createElement('div');
+    l.className = 'label';
+    l.textContent = label;
+    g.append(l);
+  }
+  const h2 = document.createElement('h2');
+  h2.textContent = m ? display(m) : 'Manual';
+  if (m) {
+    g.dataset.path = m.path;
+    const s = document.createElement('small');
+    const type = typeOf(m), rev = revOf(m);
+    s.textContent = `  ${[m.path.replace(/\.pdf$/i, ''), type && typeName(type), rev && `Rev ${rev}`].filter(Boolean).join(' · ')}`;
+    h2.append(s);
+  }
+  g.append(h2);
+  g.setAttribute('aria-label', h2.textContent || '');
+  return g;
+}
+
+/** @param {number} [keepId] */
+function render(keepId = 0) {
+  const box = $('results');
+  box.replaceChildren();
+  box.dataset.q = res ? $('q').value : '';
+  opts = [];
+  $('q').setAttribute('aria-expanded', String(!!res?.hits.length));
+  $('empty').textContent = res && !res.hits.length ? `No results for “${$('q').value.trim()}”.` : '';
+  if (!res?.hits.length) { selected = 0; $('types').replaceChildren(); showStatus(); preview(); return; }
+  const hits = typeButtons(res.hits);
+  /** @type {Map<number, Hit[]>} */
+  const groups = new Map();
+  for (const h of hits) {
+    const id = manualOf(h.id);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id)?.push(h);
+  }
+  const top = hits[0];
+  const tg = groupEl(byId.get(manualOf(top.id)), 'Top Hit');
+  tg.append(optEl(top));
+  box.append(tg);
+  /** @type {number[]} */
+  const need = res.snippets[top.id] ? [] : [top.id];
+  let shown = 0;
+  for (const [mid, hs] of groups) {
+    const rest = hs.filter((h) => h !== top);
+    if (!rest.length) continue;
+    if (++shown > 40) break;
+    const all = expanded.has(mid);
+    const g = groupEl(byId.get(mid));
+    for (const h of all ? rest : rest.slice(0, 3)) {
+      g.append(optEl(h));
+      if (!res.snippets[h.id]) need.push(h.id);
+    }
+    if (rest.length > 3 && !all) {
+      const more = document.createElement('div');
+      more.className = 'opt more';
+      more.setAttribute('role', 'option');
+      more.id = `m${mid}`;
+      more.textContent = `Show all ${rest.length} pages`;
+      const i = opts.length;
+      opts.push({ el: more, more: mid });
+      more.onclick = () => { select(i); expand(mid); $('q').focus(); };
+      g.append(more);
+    }
+    box.append(g);
+  }
+  if (need.length) loadSnippets(need);
+  const k = keepId ? opts.findIndex((o) => o.hit?.id === keepId) : -1;
+  select(k >= 0 ? k : 0, k >= 0);
+  showStatus();
+}
+
+/**
+ * Buttons to narrow results to one document type, with how many manuals of each matched.
+ * Returns the hits for the chosen type.
+ * @param {Hit[]} hits
+ */
+function typeButtons(hits) {
+  /** @type {Map<string, Set<number>>} */
+  const types = new Map();
+  for (const h of hits) {
+    const m = byId.get(manualOf(h.id));
+    const t = m ? typeOf(m) : '';
+    if (!types.has(t)) types.set(t, new Set());
+    types.get(t)?.add(manualOf(h.id));
+  }
+  if (!types.has(typeFilter)) typeFilter = '*';
+  const bar = $('types');
+  bar.replaceChildren();
+  if (types.size > 1) {
+    const all = new Set(hits.map((h) => manualOf(h.id))).size;
+    for (const [t, n] of [['*', all], ...[...types].sort((a, b) => b[1].size - a[1].size).map(([t, ms]) => [t, ms.size])]) {
+      const b = document.createElement('button');
+      b.textContent = `${t === '*' ? 'All' : t ? typeName(String(t)) : 'Other'} ${n}`;
+      b.setAttribute('aria-pressed', String(t === typeFilter));
+      b.dataset.type = String(t);
+      b.onclick = () => { typeFilter = String(t); render(); $('q').focus(); };
+      bar.append(b);
+    }
+  }
+  return typeFilter === '*' ? hits : hits.filter((h) => { const m = byId.get(manualOf(h.id)); return (m ? typeOf(m) : '') === typeFilter; });
+}
+
+/** @param {number[]} ids */
+async function loadSnippets(ids) {
+  const r = res;
+  if (!r) return;
+  const byHit = new Map(r.hits.map((h) => [h.id, h]));
+  const got = await call('snippets', { q: $('q').value, hits: ids.map((id) => ({ id, terms: byHit.get(id)?.terms || [] })) });
+  if (r !== res) return;
+  Object.assign(r.snippets, got);
+  for (const o of opts) {
+    if (o.hit && got[o.hit.id]) { const sn = /** @type {HTMLElement} */ (o.el.querySelector('.sn')); sn.replaceChildren(); fillSnippet(sn, got[o.hit.id]); }
+  }
+}
+
+/** @param {number} mid */
+function expand(mid) {
+  expanded.add(mid);
+  render(opts[selected]?.hit?.id || 0);
+  // Move to the first page that was hidden (the 4th in the group; the Top Hit card comes first).
+  const inGroup = opts.map((o, i) => (i > 0 && o.hit && manualOf(o.hit.id) === mid ? i : -1)).filter((i) => i >= 0);
+  if (inGroup[3] !== undefined) select(inGroup[3]);
+}
+
+/** @param {number} i @param {boolean} [quiet] keep the preview if the same page */
+function select(i, quiet = false) {
+  if (!opts.length) return;
+  selected = Math.max(0, Math.min(opts.length - 1, i));
+  opts.forEach((o, k) => o.el.setAttribute('aria-selected', String(k === selected)));
+  const o = opts[selected];
+  $('q').setAttribute('aria-activedescendant', o.el.id);
+  o.el.scrollIntoView({ block: 'nearest' });
+  if (!quiet || o.hit?.id !== shownId) schedulePreview();
+}
+
+/** @param {Hit} h */
+async function openHit(h) {
+  const m = byId.get(manualOf(h.id));
+  if (!m) return;
+  const f = await fileOf(m);
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  window.open(`${url}#page=${pageOf(h.id)}`, '_blank');
+  setTimeout(() => URL.revokeObjectURL(url), 300000);
+  call('opened', { manualId: m.id });
+}
+
+/** Lets you correct a manual's name, revision and type; empty fields go back to automatic. @param {Hit} h */
+function rename(h) {
+  const m = byId.get(manualOf(h.id));
+  if (!m) return;
+  const d = $('edit');
+  const f = fixOf(m);
+  $('edit-file').textContent = m.path;
+  $('edit-title').value = f.title || '';
+  $('edit-title').placeholder = m.title || m.name.replace(/\.pdf$/i, '');
+  $('edit-rev').value = f.rev || '';
+  $('edit-rev').placeholder = m.rev || 'none found';
+  $('edit-type').value = f.type || '';
+  $('edit-type').placeholder = autoType(m) || 'none found';
+  const code = typeOf(m);
+  $('edit-typename-wrap').hidden = !code;
+  $('edit-typename-code').textContent = code;
+  $('edit-typename').value = settings.typeNames[code] || '';
+  d.returnValue = '';
+  d.onclose = async () => {
+    if (d.returnValue !== 'save') return;
+    const fix = { title: $('edit-title').value.trim(), rev: $('edit-rev').value.trim(), type: $('edit-type').value.trim().toUpperCase() };
+    const type = { code: fix.type || autoType(m), name: $('edit-typename').value.trim() };
+    settings = await call('fix', { manual: m, fix, typeName: type });
+    render(h.id);
+    pushIndex();
+  };
+  d.showModal();
+}
+
+// ---- Preview ----
+const canvas = $('pv-canvas'), markCanvas = $('pv-marks');
+/** @type {{path: string, task: any, doc: any}|null} */ let pv = null;
+/** @type {any} */ let pvWorker = null;
+/** @type {any} */ let renderTask = null;
+let pvTimer = 0, pvSeq = 0, shownId = 0;
+const schedulePreview = () => { clearTimeout(pvTimer); pvTimer = setTimeout(preview, 100); };
+
+/** @param {string} text @param {(() => void)} [action] @param {string} [label] */
+function showNote(text, action, label) {
+  const head = $('pv-head');
+  head.textContent = text;
+  if (action) {
+    const b = document.createElement('button');
+    b.textContent = label || 'Open';
+    b.onclick = action;
+    head.append(b);
+  }
+}
+
+async function preview() {
+  const my = ++pvSeq;
+  const h = opts[selected]?.hit;
+  if (!h || !res) {
+    shownId = 0;
+    $('pv-head').textContent = '';
+    canvas.hidden = markCanvas.hidden = true;
+    return;
+  }
+  const m = byId.get(manualOf(h.id));
+  if (!m) return;
+  shownId = h.id;
+  showNote(`${display(m)}, page ${pageOf(h.id)}`, () => openHit(h), 'Open in Edge');
+  const rb = document.createElement('button');
+  rb.textContent = 'Edit details';
+  rb.title = 'Correct the name, revision or type (F2)';
+  rb.onclick = () => rename(h);
+  $('pv-head').append(rb);
+  const e = files.get(m.path);
+  if (!e) {
+    if (folder) showNote(`${display(m)}, page ${pageOf(h.id)}. Reconnect the folder to see the page.`, async () => { await fileOf(m); schedulePreview(); }, 'Reconnect');
+    canvas.hidden = markCanvas.hidden = true;
+    return;
+  }
+  try {
+    if (pv?.path !== m.path) {
+      pv?.task.destroy();
+      pv = null;
+      pvWorker ??= newPdfWorker();
+      const task = pdfjs.getDocument({ data: await (await e.file()).arrayBuffer(), worker: pvWorker, ...DOC_OPTS });
+      pv = { path: m.path, task, doc: await task.promise };
+    }
+    if (my !== pvSeq) return;
+    const page = await pv.doc.getPage(pageOf(h.id));
+    const width = $('pv-body').clientWidth - 12;
+    const vp = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width });
+    const dpr = window.devicePixelRatio || 1;
+    renderTask?.cancel();
+    for (const c of [canvas, markCanvas]) {
+      c.width = Math.floor(vp.width * dpr);
+      c.height = Math.floor(vp.height * dpr);
+      c.style.width = `${vp.width}px`;
+      c.style.height = `${vp.height}px`;
+      c.hidden = false;
+    }
+    renderTask = page.render({ canvas, viewport: vp, transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0] });
+    await renderTask.promise;
+    if (my !== pvSeq) return;
+    await highlight(page, vp, dpr, h);
+  } catch (err) {
+    if (/** @type {any} */ (err)?.name !== 'RenderingCancelledException' && my === pvSeq) showNote(`${display(m)}: the page could not be shown.`);
+  }
+}
+
+/** Yellow boxes over the words that matched. @param {any} page @param {any} vp @param {number} dpr @param {Hit} h */
+async function highlight(page, vp, dpr, h) {
+  const ctx = markCanvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, vp.width, vp.height);
+  if (!res) return;
+  const pq = { ...res.pq, terms: h.terms };
+  ctx.fillStyle = matchMedia('(forced-colors: active)').matches ? 'Mark' : 'rgba(255, 214, 0, 0.5)';
+  for (const it of (await page.getTextContent()).items) {
+    if (!it.str) continue;
+    const ranges = marks(it.str, pq);
+    if (!ranges.length) continue;
+    const t = pdfjs.Util.transform(vp.transform, it.transform);
+    const fh = Math.hypot(t[2], t[3]);
+    const cw = (it.width * vp.scale) / it.str.length;
+    for (const [a, b] of ranges) ctx.fillRect(t[4] + a * cw - 1, t[5] - fh * 0.95, (b - a) * cw + 2, fh * 1.25);
+  }
+}
+
+// ---- Status line ----
+function showStatus() {
+  let pages = 0;
+  for (const m of manuals.values()) pages += m.pages;
+  const ms = `${manuals.size.toLocaleString()} manuals, ${pages.toLocaleString()} pages`;
+  if (res) {
+    const n = new Set(res.hits.map((h) => manualOf(h.id))).size;
+    $('count').textContent = res.total ? `${res.total.toLocaleString()} matching pages in ${n}${res.total > res.hits.length ? '+' : ''} manuals` : 'No results';
+  } else $('count').textContent = ms;
+  const r = reading;
+  if (r) {
+    const el = performance.now() - r.start, frac = r.bytes / (r.totalBytes || 1);
+    const left = frac > 0.03 ? Math.ceil((el / frac - el) / 60000) : 0;
+    $('progress').textContent = `Reading manuals: ${r.done} of ${r.total}${left ? `, about ${left} min left` : ''}`;
+  } else $('progress').textContent = '';
+  const probs = [...manuals.values()].filter((m) => m.error || m.empty).sort((a, b) => a.name.localeCompare(b.name));
+  $('problems').hidden = !probs.length;
+  $('problems').querySelector('summary').textContent = `Problems (${probs.length})`;
+  $('problems').querySelector('ul').replaceChildren(...probs.map((m) => {
+    const li = document.createElement('li');
+    li.textContent = `${m.path}: ${m.error || `${m.empty} of ${m.pages} pages have no text`}`;
+    return li;
+  }));
+}
+
+async function resetAll() {
+  gen++;
+  reading = null;
+  await call('reset');
+  manuals.clear();
+  byId.clear();
+  nextId = 1;
+  res = null;
+  render();
+}
+
+// ---- Events ----
+$('q').addEventListener('input', () => runSearch());
+$('q').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
+  const o = opts[selected];
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    askNext();
+    select(selected + (e.key === 'ArrowDown' ? 1 : -1));
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    if (o?.more) expand(o.more);
+    else if (o?.hit) openHit(o.hit);
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    $('q').value = '';
+    runSearch();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && $('q').selectionStart === $('q').selectionEnd && o?.hit) {
+    e.preventDefault();
+    const m = byId.get(manualOf(o.hit.id));
+    if (m) navigator.clipboard.writeText(`${display(m)} (${m.name.replace(/\.pdf$/i, '')}), page ${pageOf(o.hit.id)}`);
+  } else if (e.key === 'F2' && o?.hit) {
+    e.preventDefault();
+    rename(o.hit);
+  }
+});
+$('pick').onclick = $('change').onclick = async () => {
+  try { await useFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'manuals', mode: 'read' })); } catch { /* cancelled */ }
+};
+for (const id of ['pick-old', 'recheck']) {
+  $(id).onchange = () => {
+    $('setup').hidden = true;
+    $('recheck-wrap').hidden = false;
+    sync(listPicked($(id).files));
+  };
+}
+$('pick-data').onclick = $('data').onclick = async () => {
+  try { await useDataFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'desklamp', mode: 'readwrite' })); } catch { /* cancelled */ }
+};
+$('reconnect').onclick = askNext;
+$('reindex').onclick = async () => {
+  const entries = [...files.values()];
+  await resetAll();
+  if (folder && (await folder.queryPermission({ mode: 'read' })) === 'granted') connect();
+  else if (entries.length) sync(entries);
+  else $('setup').hidden = false;
+};
+addEventListener('resize', schedulePreview);
+
+// ---- Start ----
+settings = (await call('init')).settings; // init clears saved data first if an older, incompatible release made it
+for (const m of await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manuals').getAll())) remember(m);
+folder = (await kvGet('folder')) || null;
+dataDir = (await kvGet('dataDir')) || null;
+if (!('showDirectoryPicker' in window)) {
+  for (const id of ['pick-data', 'pick', 'change', 'data']) $(id).hidden = true;
+}
+if (!folder && !manuals.size && !files.size) $('setup').hidden = false;
+else if (!folder) $('recheck-wrap').hidden = false;
+$('data-done').hidden = !dataDir;
+await showAccess();
+showStatus();
+$('q').focus();
+if ($('q').value.trim()) runSearch(); // typed before the page was ready
+await pullIndex();
+if (await granted(folder, 'read')) connect();

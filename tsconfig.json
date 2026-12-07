@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "es2024",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2024", "esnext.collection", "dom", "dom.iterable", "dom.asynciterable"],
+    "types": [],
+    "skipLibCheck": true
+  },
+  "files": ["src/search.js", "src/worker.js", "src/app.js"]
+}

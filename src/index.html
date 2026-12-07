@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data:; font-src blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>DeskLamp</title>
+<style>/*STYLES*/</style>
+</head>
+<body>
+<header>
+  <input id="q" type="search" role="combobox" aria-label="Search manuals" placeholder="Search manuals" aria-controls="results"
+    aria-expanded="false" aria-autocomplete="list" autocomplete="off" spellcheck="false" autofocus>
+</header>
+<main>
+  <section id="setup" hidden>
+    <h1>Set up DeskLamp on this PC</h1>
+    <p>Two folders, once per PC. Nothing leaves this PC except the index file DeskLamp saves in its own folder.</p>
+    <ol>
+      <li><b>DeskLamp's folder</b>, the OneDrive folder this page is in. The index is kept there, so other PCs are ready in seconds.
+        <br><button id="pick-data" class="accent">Choose DeskLamp's folder</button> <span id="data-done" hidden>✓</span></li>
+      <li><b>Manuals folder.</b> New or changed manuals are read in the background; you can search meanwhile.
+        <br><button id="pick" class="accent">Choose manuals folder</button>
+        <label id="pick-old-wrap">or the older way, which asks every visit: <input id="pick-old" type="file" webkitdirectory></label></li>
+    </ol>
+  </section>
+  <section id="list" aria-label="Results">
+    <div id="types" role="toolbar" aria-label="Document types"></div>
+    <div id="results" role="listbox" aria-label="Results"></div>
+    <p id="empty"></p>
+  </section>
+  <section id="preview" aria-label="Page preview">
+    <div id="pv-head"></div>
+    <div id="pv-body"><canvas id="pv-canvas"></canvas><canvas id="pv-marks"></canvas></div>
+  </section>
+</main>
+<footer>
+  <span id="count" role="status" aria-live="polite"></span>
+  <span id="progress"></span>
+  <details id="problems" hidden><summary></summary><ul></ul></details>
+  <span class="grow"></span>
+  <button id="reconnect" hidden>Allow folder access</button>
+  <label id="recheck-wrap" hidden>Check folder <input id="recheck" type="file" webkitdirectory></label>
+  <button id="data">DeskLamp folder</button>
+  <button id="change">Manuals folder</button>
+  <button id="reindex">Reindex</button>
+</footer>
+<dialog id="edit" aria-labelledby="edit-h">
+  <form method="dialog">
+    <h2 id="edit-h">Edit details</h2>
+    <p id="edit-file"></p>
+    <label>Name <input id="edit-title"></label>
+    <label>Revision <input id="edit-rev"></label>
+    <label>Type <input id="edit-type"></label>
+    <label id="edit-typename-wrap">Plain name for all <b id="edit-typename-code"></b> documents <input id="edit-typename"></label>
+    <p class="hint">Leave a field empty to use what DeskLamp found in the manual. Saved for every PC.</p>
+    <menu><button value="save" class="accent">Save</button> <button value="cancel">Cancel</button></menu>
+  </form>
+</dialog>
+<script type="x-lib" id="lib-pdf">/*PDFJS*/</script>
+<script type="x-lib" id="lib-pdf-worker">/*PDFJS_WORKER*/</script>
+<script type="x-lib" id="lib-index-worker">/*INDEX_WORKER*/</script>
+<script>/*SEARCH*/</script>
+<script type="module">/*APP*/</script>
+</body>
+</html>
