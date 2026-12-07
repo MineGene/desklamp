@@ -557,8 +557,8 @@ $('reindex').onclick = async () => {
 addEventListener('resize', schedulePreview);
 
 // ---- Start ----
+await call('init'); // clears saved data first if it was made by an older, incompatible release
 for (const m of await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manuals').getAll())) remember(m);
-await call('init');
 folder = (await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('folder'))) || null;
 const canPickFolder = 'showDirectoryPicker' in window;
 if (!canPickFolder) { $('pick').hidden = true; $('change').hidden = true; $('pick-old-wrap').hidden = false; }

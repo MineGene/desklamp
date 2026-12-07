@@ -13,6 +13,8 @@ const OPTIONS = {
   processTerm: (/** @type {string} */ t) => t,
   searchOptions: { tokenize: (/** @type {string} */ s) => [s], processTerm: (/** @type {string} */ t) => t },
 };
+// Bump when a release changes how text is indexed; older saved indexes are then rebuilt.
+const FORMAT = 1;
 let ms = new Index(OPTIONS);
 let dirty = false;
 /** @type {Map<number, number>} manual id -> times opened */
@@ -41,10 +43,12 @@ const handlers = {
   async init() {
     const json = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('index'));
     opens = new Map((await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('opens'))) || []);
-    if (json) {
-      try { ms = Index.loadJSON(json, OPTIONS); } catch { ms = new Index(OPTIONS); }
+    const format = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('format'));
+    if (json && format === FORMAT) {
+      try { ms = Index.loadJSON(json, OPTIONS); return { pages: ms.documentCount }; } catch { /* rebuild below */ }
     }
-    return { pages: ms.documentCount };
+    await handlers.reset();
+    return { pages: 0 };
   },
 
   /** @param {{manual: any, pages: string[]}} a */
@@ -86,7 +90,10 @@ const handlers = {
     if (!dirty) return;
     dirty = false;
     const json = JSON.stringify(ms);
-    await tx(db, 'kv', 'readwrite', (t) => t.objectStore('kv').put(json, 'index'));
+    await tx(db, 'kv', 'readwrite', (t) => {
+      t.objectStore('kv').put(json, 'index');
+      t.objectStore('kv').put(FORMAT, 'format');
+    });
   },
 
   /** @param {{manualId: number}} a */
