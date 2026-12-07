@@ -301,7 +301,7 @@ async function readOne(e, w, g) {
   if (total && totals.filter((t) => t === total).length >= Math.max(2, m.pages / 2)) {
     m.printed = (m.printed || []).map((x) => (x.endsWith(` of ${total}`) ? x : ''));
   } else delete m.printed;
-  await call('add', { manual: m, pages });
+  await call('add', { manual: m, pages: stripRepeats(pages) });
   remember(m);
 }
 
@@ -403,6 +403,30 @@ function printedPage(text, pages) {
     if (x >= 1 && x <= y && Math.abs(y - pages) <= Math.max(5, pages * 0.2)) return `${x} of ${y}`;
   }
   return '';
+}
+
+/**
+ * Drops lines that repeat across many pages of one manual while sitting at the top or bottom of
+ * the page: running headers, footers, banners and legal notices. Digits are ignored when
+ * comparing, so "page 3" and "page 4" count as the same line. Revision and page numbers are read
+ * from the full text before this runs.
+ * @param {string[]} pages @returns {string[]}
+ */
+function stripRepeats(pages) {
+  const EDGE = 5;
+  const key = (/** @type {string} */ l) => l.toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
+  const edges = pages.map((t) => {
+    const lines = t.split('\n').map((l, i) => ({ i, k: key(l) })).filter((l) => l.k);
+    return new Set([...lines.slice(0, EDGE), ...lines.slice(-EDGE)].map((l) => l.i));
+  });
+  /** @type {Map<string, number>} */
+  const seen = new Map();
+  pages.forEach((t, p) => {
+    const lines = t.split('\n');
+    for (const k of new Set([...edges[p]].map((i) => key(lines[i])))) seen.set(k, (seen.get(k) || 0) + 1);
+  });
+  const need = Math.max(2, Math.ceil(pages.length * 0.3));
+  return pages.map((t, p) => t.split('\n').filter((l, i) => !edges[p].has(i) || (seen.get(key(l)) || 0) < need).join('\n'));
 }
 
 /** Page text, with spaces where the PDF leaves gaps and line breaks where lines end. @param {any[]} items */

@@ -129,6 +129,16 @@ test('every test search finds the expected page first', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test('running headers and footers are not indexed, but real content is', async ({ page }) => {
+  await ready(page);
+  for (const q of ['uncontrolled when printed', 'property of example corporation']) {
+    await search(page, q);
+    expect(await topHit(page), q).not.toContain('Pump Servicing');
+  }
+  await search(page, 'manifold bolts');
+  expect(await topHit(page)).toBe('Pump Servicing.pdf p3');
+});
+
 test('every keyboard character can be typed without errors', async ({ page }) => {
   const errors = await ready(page);
   const chars = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('');
