@@ -103,7 +103,7 @@ test('keyboard: arrows move, Enter opens the page, Ctrl+C copies, Esc clears', a
   await page.keyboard.press('Control+c');
   expect(await page.evaluate(() => window.copied)).toEqual(['Hydraulic Pump HP-200, page 2']);
   const [tab] = await Promise.all([page.waitForEvent('popup'), page.keyboard.press('Enter')]);
-  expect(tab.url()).toMatch(/^blob:.*#page=2$/);
+  await expect.poll(() => tab.url()).toMatch(/^blob:.*#page=2$/);
   await search(page, 'gear');
   await page.keyboard.press('ArrowDown');
   await expect(page.locator('.opt[aria-selected="true"]')).not.toHaveClass(/top/);
