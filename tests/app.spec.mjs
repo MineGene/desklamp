@@ -221,11 +221,11 @@ test('lists problem manuals', async ({ page }) => {
   await expect(page.locator('#problems li')).toHaveText(['broken.pdf: could not be read', 'Hydraulic Pump HP-200.pdf: 1 of 6 pages have no text']);
 });
 
-/** Clicks "Copy support report" and returns what was copied. @param {import('@playwright/test').Page} page */
+/** Clicks "Save support report" and returns what was copied. @param {import('@playwright/test').Page} page */
 async function supportReport(page) {
   await page.evaluate(() => { navigator.clipboard.writeText = async (/** @type {string} */ s) => { /** @type {any} */ (window).copied = s; }; });
   await page.locator('#copy-support').click();
-  await expect(page.locator('#copy-support')).toHaveText('Copied');
+  await expect(page.locator('#copy-support')).toHaveText(/^Copied/);
   return page.evaluate(() => /** @type {any} */ (window).copied);
 }
 

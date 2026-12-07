@@ -1197,11 +1197,27 @@ async function supportReport() {
 /** Most recent actions listed in the support report. */
 const RECENT_ACTIONS = 8;
 
+/** File the support report is saved to in the DeskLamp folder; each save replaces the last. */
+const REPORT_FILE = 'desklamp-support-report.txt';
+
+/** Saves the report to the DeskLamp folder, or copies it when that folder is not available. @param {string} text */
+async function saveReport(text) {
+  if (!(await granted(dataDir, 'readwrite'))) return false;
+  try {
+    const w = await (await /** @type {Folder} */ (dataDir).getFileHandle(REPORT_FILE, { create: true })).createWritable();
+    await w.write(text);
+    await w.close();
+    return true;
+  } catch { return false; }
+}
+
 $('copy-support').onclick = async () => {
   const b = $('copy-support');
-  await copyText(await supportReport());
-  b.textContent = 'Copied';
-  setTimeout(() => { b.textContent = 'Copy support report'; }, 2000);
+  const text = await supportReport();
+  const saved = await saveReport(text);
+  if (!saved) await copyText(text);
+  b.textContent = saved ? `Saved ${REPORT_FILE}` : 'Copied (DeskLamp folder not available)';
+  setTimeout(() => { b.textContent = 'Save support report'; }, 4000);
 };
 
 async function resetAll() {
