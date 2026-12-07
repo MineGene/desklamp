@@ -84,6 +84,8 @@ dialog menu { padding: 0; margin: 16px 0 0; text-align: right; display: flex; ju
 .opt:hover { background: var(--subtle-hover); }
 .opt .pg { color: var(--fg3); font-size: 12px; line-height: 16px; }
 .opt .sn { overflow-wrap: anywhere; }
+.opt .sh { display: block; font-weight: 600; }
+.opt .sb { display: block; white-space: pre-line; }
 .opt[aria-selected="true"] { background: var(--sel); box-shadow: inset 3px 0 var(--brand-fg); }
 .opt.more { color: var(--brand-fg); font-weight: 600; }
 mark { background: var(--mark); color: inherit; border-radius: var(--r-sm); }
