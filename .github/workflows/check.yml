@@ -44,3 +44,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+
+  # Publishes the merged page as a release. Done here because a merge made with the
+  # workflow token does not start other workflows.
+  release:
+    needs: merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # A zipped DeskLamp folder (some managed browsers block .html downloads). Unzipping over an
+      # existing DeskLamp folder replaces only the page; the index saved there stays.
+      - run: mkdir -p pkg/DeskLamp && cp dist/DeskLamp.html pkg/DeskLamp/ && cd pkg && zip -r ../dist/DeskLamp.zip DeskLamp
+      - run: gh release create "v1.$RUN" dist/DeskLamp.zip --target "$(git rev-parse HEAD)" --generate-notes --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.run_number }}
