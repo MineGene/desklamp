@@ -300,3 +300,14 @@ test('shows section, revision and printed page, and finds pages by section', asy
   await search(page, 'toilet installation');
   expect(await topHit(page)).toBe('DOC-25-MA-0101.pdf p4');
 });
+
+for (const scheme of ['light', 'dark']) {
+  test(`has no WCAG 2.2 AA problems (${scheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await ready(page);
+    await search(page, 'torque');
+    await page.addScriptTag({ path: join(import.meta.dirname, '..', 'node_modules', 'axe-core', 'axe.min.js') });
+    const found = await page.evaluate(() => window.axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] }).then((r) => r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target).join(' | ')}`)));
+    expect(found).toEqual([]);
+  });
+}
