@@ -304,6 +304,8 @@ async function readOne(e, w, g) {
   const pages = [];
   /** @type {Diag} */
   const diag = m.diag = { empty: [], ts: 'none', sz: [0, 0], pr: [0, 0], bm: 0, hd: 0, rv: 0 };
+  /** @type {string[]} Page numbers printed alone ("7", "Page 7", "- 7 -"), per page. */
+  const bare = [];
   let task = null;
   try {
     task = pdfjs.getDocument({ data: await (await e.file()).arrayBuffer(), worker: w, ...DOC_OPTS });
@@ -329,7 +331,11 @@ async function readOne(e, w, g) {
         if (m.rev && !diag.rl) diag.rl = edgeOf(t, /\b(?:rev|revision)\b|\b[A-Z0-9]{1,3}\s+\d+\s*\/\s*\d+/i) || 'x';
       }
       if (!diag.pp && /\b\d{1,4}\s*(?:of|\/)\s*\d{1,4}\b/i.test(t) && printedPage(t, doc.numPages)) diag.pp = edgeOf(t, /\b\d{1,4}\s*(?:of|\/)\s*\d{1,4}\b/i) || 'x';
-      m.printed.push(printedPage(t, doc.numPages));
+      const of = printedPage(t, doc.numPages);
+      m.printed.push(of);
+      const alone = of ? '' : bareNumber(t);
+      bare.push(alone);
+      if (alone && !diag.pp) diag.pp = edgeOf(t, BARE_PAGE) || 'x';
       if (m.detected && m.sections.length < 500) for (const [depth, title] of headingsOf(tc.items)) m.sections.push([p, depth, title]);
       page.cleanup();
       if (t.trim().length < 20) { m.empty++; if (diag.empty.length < 40) diag.empty.push(p); }
@@ -353,7 +359,17 @@ async function readOne(e, w, g) {
   if (total && totals.filter((t) => t === total).length >= Math.max(2, m.pages / 2)) {
     m.printed = (m.printed || []).map((x) => (x.endsWith(` of ${total}`) ? x : ''));
     diag.pr[1] = 1;
-  } else delete m.printed;
+  } else {
+    // Numbers printed alone are trusted when most of them keep one steady offset from the PDF page
+    // (cover and front matter may be unnumbered, so the offset is the most common one, not zero).
+    const offsets = bare.map((x, i) => (x ? Number(x) - (i + 1) : NaN)).filter((o) => !Number.isNaN(o));
+    const best = offsets.sort((a, b) => offsets.filter((o) => o === b).length - offsets.filter((o) => o === a).length)[0];
+    const fits = bare.map((x, i) => (x && Number(x) - (i + 1) === best ? x : ''));
+    if (best !== undefined && fits.filter(Boolean).length >= Math.max(3, m.pages / 2)) {
+      m.printed = fits;
+      diag.pr[1] = 1;
+    } else delete m.printed;
+  }
   const kept = stripRepeats(pages);
   diag.edge = edgePatterns(pages);
   diag.rm = pages.reduce((n, t, i) => n + t.split('\n').length - kept[i].split('\n').length, 0);
@@ -373,13 +389,18 @@ function titleOf(items, meta) {
   const typical = sizes[Math.floor(sizes.length / 10)] || 0; // body text: near the small end
   const groups = [...new Set(sizes)].filter((h) => h > typical * 1.25).sort((a, b) => b - a)
     .map((h) => runs.filter((r) => r.h === h).map((r) => r.s).join(' ').replace(/\s+/g, ' ').trim())
-    .filter((t) => /\p{L}{2}/u.test(t) && !/^(confidential|restricted|proprietary)\b/i.test(t));
+    .filter((t) => /\p{L}{2}/u.test(t) && !/^(confidential|restricted|proprietary)\b/i.test(t) && !NOT_TITLE.test(t));
   const words = (/** @type {string} */ t) => t.split(' ').length;
   const t = groups.length > 1 && words(groups[0]) <= 3 ? groups[1] : groups[0];
   if (t && t.length > 3) return t.slice(0, 120);
   const m = typeof meta === 'string' ? meta.trim() : '';
-  return m.length > 3 && !/^(microsoft|untitled)|\.(docx?|pdf|xlsx?)$/i.test(m) ? m.slice(0, 120) : '';
+  return m.length > 3 && !/^(microsoft|untitled)|\.(docx?|pdf|xlsx?)$/i.test(m) && !NOT_TITLE.test(m) && !PATHLIKE.test(m) ? m.slice(0, 120) : '';
 }
+
+/** Words that head a page but do not name the manual. */
+const NOT_TITLE = /^(?:(?:table\s+of\s+)?contents?|index|list\s+of\s+(?:figures|tables|effective\s+pages)|record\s+of\s+revisions?|revision\s+(?:history|record)|page\s+\d+)\s*$/i;
+/** A file path left in the PDF's title by the program that made it. */
+const PATHLIKE = /^(?:[A-Za-z]:[\\/]|\\\\|\/|~\/)|[\\/][^\\/]+\.\w{2,5}$/;
 
 /**
  * The manual's bookmarks as [page, depth, title], in page order (up to 500).
@@ -429,10 +450,26 @@ function headingsOf(items) {
   /** @type {[number, string][]} */
   const out = [];
   for (const l of lines.values()) {
-    const m = l.h >= body * 1.15 && l.t.replace(/\s+/g, ' ').match(/^((\d{1,2})(\.\d{1,2}){0,3})\.?\s+(\p{Lu}[\p{L}\p{N} ,&/()'-]{2,80})$/u);
-    if (m) out.push([m[1].split('.').length - 1, `${m[1]} ${m[4].trim()}`]);
+    if (l.h < body * 1.15) continue;
+    const h = headingLine(l.t);
+    if (h) out.push(h);
   }
   return out;
+}
+
+/**
+ * Reads one line as a heading, as [depth, title]: "3.4 Removal", "3. Removal", or a keyword form
+ * such as "Chapter 3: Removal", "Section 2 - Removal", "Appendix B Data". Else null.
+ * @param {string} text @returns {[number, string] | null}
+ */
+function headingLine(text) {
+  const t = text.replace(/\s+/g, ' ').trim();
+  const title = "(\\p{Lu}[\\p{L}\\p{N} ,&/()'-]{2,80})";
+  const num = t.match(new RegExp(`^((\\d{1,2})(\\.\\d{1,2}){0,3})\\.?\\s+${title}$`, 'u'));
+  if (num) return [num[1].split('.').length - 1, `${num[1]} ${num[4].trim()}`];
+  const word = t.match(new RegExp(`^((?:chapter|section|part|appendix|annex)\\s+(?:\\d{1,2}|[A-Z]|[IVXL]{1,5}))\\s*[:.\\u2013\\u2014-]?\\s*${title}?$`, 'iu'));
+  if (word) return [0, `${word[1]}${word[2] ? ` ${word[2].trim()}` : ''}`];
+  return null;
 }
 
 /**
@@ -442,9 +479,11 @@ function headingsOf(items) {
 function revisionOf(text, file) {
   const code = file.replace(/\.pdf$/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const foot = text.match(new RegExp(`${code}\\s+([A-Z0-9]{1,3})\\s+\\d+\\s*/\\s*\\d+`));
+  // Values are capitals/digits only, so "revision is ..." in a sentence is not read as a revision.
   const value = '([A-Z]{1,2}\\d{0,2}|\\d{1,3}(?:\\.\\d{1,2})?)\\b';
-  const label = text.match(new RegExp(`\\b(?:rev|revision)\\b\\s*(?:no\\.?|number)?\\s*[:.]?\\s*${value}`, 'i')) ||
-    text.match(new RegExp(`\\b(?:version|issue)\\s*(?:no\\.?|number)?\\s*:\\s*${value}`, 'i'));
+  const rev = '(?:[Rr]ev(?:ision)?|REV(?:ISION)?)\\b\\.?';
+  const label = text.match(new RegExp(`${rev}\\s*(?:[Nn]o\\.?|[Nn]umber|[Ll]evel|[Ll]etter)?\\s*[:.]?\\s*${value}`)) ||
+    text.match(new RegExp(`\\b(?:[Vv]ersion|VERSION|[Ii]ssue|ISSUE|[Ee]dition|EDITION|[Aa]mendment|AMENDMENT)\\s*(?:[Nn]o\\.?|[Nn]umber)?\\s*[:.]?\\s*${value}`));
   return (foot?.[1] || label?.[1] || '').toUpperCase();
 }
 
@@ -457,6 +496,22 @@ function printedPage(text, pages) {
   for (const m of ends.matchAll(/\b(?:page\s*)?(\d{1,4})\s*(?:of|\/)\s*(\d{1,4})\b/gi)) {
     const x = Number(m[1]), y = Number(m[2]);
     if (x >= 1 && x <= y && Math.abs(y - pages) <= Math.max(5, pages * 0.2)) return `${x} of ${y}`;
+  }
+  return '';
+}
+
+/** A line that is only a page number: "7", "Page 7", "- 7 -". */
+const BARE_PAGE = /^[ \t]*(?:(?:page|pg\.?|p\.?)[ \t]*)?[-\u2013\u2014][ \t]*\d{1,4}[ \t]*[-\u2013\u2014]?[ \t]*$|^[ \t]*(?:(?:page|pg\.?|p\.?)[ \t]*)?\d{1,4}[ \t]*$/im;
+
+/**
+ * A page number printed alone on one of the first or last two lines of the page, else ''.
+ * @param {string} text
+ */
+function bareNumber(text) {
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  for (const l of [...lines.slice(-2).reverse(), ...lines.slice(0, 2)]) {
+    const m = l.match(/^(?:(?:page|pg\.?|p\.?)\s*)?[-\u2013\u2014]?\s*(\d{1,4})\s*[-\u2013\u2014]?$/i);
+    if (m && Number(m[1]) > 0) return String(Number(m[1]));
   }
   return '';
 }
