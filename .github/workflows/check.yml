@@ -63,7 +63,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run build
+      - run: VERSION="v1.$RUN" DATE="$(date -u +%F)" npm run build
+        env:
+          RUN: ${{ github.run_number }}
       # A zipped DeskLamp folder (some managed browsers block .html downloads). Unzipping over an
       # existing DeskLamp folder replaces only the page; the index saved there stays.
       - run: mkdir -p pkg/DeskLamp && cp dist/DeskLamp.html pkg/DeskLamp/ && cd pkg && zip -r ../dist/DeskLamp.zip DeskLamp
