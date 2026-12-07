@@ -800,15 +800,20 @@ async function preview() {
     const vp = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width });
     const dpr = window.devicePixelRatio || 1;
     renderTask?.cancel();
+    // Draw off-screen, then swap in at once, so a half-drawn (blank white) page is never visible.
+    const buf = document.createElement('canvas');
+    buf.width = Math.floor(vp.width * dpr);
+    buf.height = Math.floor(vp.height * dpr);
+    renderTask = page.render({ canvas: buf, viewport: vp, transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0] });
+    await renderTask.promise;
+    if (my !== pvSeq) return;
     for (const c of [canvas, markCanvas]) {
-      c.width = Math.floor(vp.width * dpr);
-      c.height = Math.floor(vp.height * dpr);
+      c.width = buf.width;
+      c.height = buf.height;
       c.style.width = `${vp.width}px`;
       c.style.height = `${vp.height}px`;
     }
-    renderTask = page.render({ canvas, viewport: vp, transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0] });
-    await renderTask.promise;
-    if (my !== pvSeq) return;
+    canvas.getContext('2d').drawImage(buf, 0, 0);
     canvas.hidden = markCanvas.hidden = false;
     await highlight(page, vp, dpr, h);
   } catch (err) {

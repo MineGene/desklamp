@@ -341,3 +341,31 @@ for (const scheme of ['light', 'dark']) {
     expect(found).toEqual([]);
   });
 }
+
+for (const scheme of /** @type {const} */ (['light', 'dark'])) {
+  test(`no blank white page box is ever shown (${scheme})`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.addInitScript(() => {
+      /** @type {any} */ (window).blankSeen = 0;
+      const tick = () => {
+        const c = /** @type {HTMLCanvasElement | null} */ (document.getElementById('pv-canvas'));
+        if (c && c.offsetWidth > 0) {
+          const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+          let any = false;
+          for (let i = 3; i < d.length; i += 4) if (d[i]) { any = true; break; }
+          if (!any) /** @type {any} */ (window).blankSeen++;
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    await ready(page);
+    await expect(page.locator('#pv-canvas')).toBeHidden();
+    await search(page, 'MS28775-228');
+    await expect(page.locator('#pv-canvas')).toBeVisible();
+    await search(page, 'hydraulic');
+    await page.keyboard.press('ArrowDown');
+    await page.waitForTimeout(1000);
+    expect(await page.evaluate(() => /** @type {any} */ (window).blankSeen)).toBe(0);
+  });
+}
