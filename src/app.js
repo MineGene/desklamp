@@ -86,6 +86,17 @@ async function fileOf(m) {
   return (await h.getFileHandle(parts.at(-1))).getFile();
 }
 
+/**
+ * Edge asks again for folder access each time a local page is opened. Rather than a separate
+ * button press, ask the first time a result is picked (a click or key press lets the page ask).
+ */
+let asked = false;
+async function askOnce() {
+  if (asked || !folder || $('reconnect').hidden) return;
+  asked = true;
+  if ((await folder.requestPermission({ mode: 'read' })) === 'granted') connect();
+}
+
 async function connect() {
   if (!folder) return;
   $('reconnect').hidden = true;
@@ -106,6 +117,7 @@ async function useFolder(h) {
 async function sync(entries) {
   const g = gen;
   files = new Map(entries.map((e) => [e.path, e]));
+  schedulePreview();
   for (const m of [...manuals.values()]) {
     if (!files.has(m.path)) {
       await call('remove', { manual: m });
@@ -252,7 +264,7 @@ function optEl(h) {
   el.append(pg, sn);
   const i = opts.length;
   opts.push({ el, hit: h });
-  el.onclick = () => { select(i); $('q').focus(); };
+  el.onclick = () => { askOnce(); select(i); $('q').focus(); };
   el.ondblclick = () => openHit(h);
   return el;
 }
@@ -506,6 +518,7 @@ $('q').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
   const o = opts[selected];
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
+    askOnce();
     select(selected + (e.key === 'ArrowDown' ? 1 : -1));
   } else if (e.key === 'Enter') {
     e.preventDefault();
