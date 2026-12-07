@@ -3,6 +3,7 @@ name: Check
 # Runs once, on the pull request. A passing pull request is merged straight away.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
