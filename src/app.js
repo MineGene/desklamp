@@ -747,11 +747,11 @@ async function preview() {
       c.height = Math.floor(vp.height * dpr);
       c.style.width = `${vp.width}px`;
       c.style.height = `${vp.height}px`;
-      c.hidden = false;
     }
     renderTask = page.render({ canvas, viewport: vp, transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0] });
     await renderTask.promise;
     if (my !== pvSeq) return;
+    canvas.hidden = markCanvas.hidden = false;
     await highlight(page, vp, dpr, h);
   } catch (err) {
     if (/** @type {any} */ (err)?.name !== 'RenderingCancelledException' && my === pvSeq) showNote(`${display(m)}: the page could not be shown.`);
