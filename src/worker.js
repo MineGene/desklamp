@@ -19,8 +19,10 @@ let ms = new Index(OPTIONS);
 let dirty = false;
 /** @type {Map<number, number>} manual id -> times opened */
 let opens = new Map();
-/** @type {Record<string, string>} file path -> name given by the user */
-let titles = {};
+/** Your corrections, which always win over what was worked out from the PDF. */
+/** @type {{fixes: Record<string, {title?: string, rev?: string, type?: string}>, typeNames: Record<string, string>}} */
+let settings = { fixes: {}, typeNames: {} };
+const saveSettings = () => tx(db, 'kv', 'readwrite', (t) => t.objectStore('kv').put(settings, 'settings'));
 
 /** @param {any} m manual record: discard its pages from the index */
 function discard(m) {
@@ -45,13 +47,13 @@ const handlers = {
   async init() {
     const json = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('index'));
     opens = new Map((await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('opens'))) || []);
-    titles = (await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('titles'))) || {};
+    settings = { fixes: {}, typeNames: {}, ...(await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('settings'))) };
     const format = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('format'));
     if (json && format === FORMAT) {
-      try { ms = Index.loadJSON(json, OPTIONS); return { pages: ms.documentCount, titles }; } catch { /* rebuild below */ }
+      try { ms = Index.loadJSON(json, OPTIONS); return { pages: ms.documentCount, settings }; } catch { /* rebuild below */ }
     }
     await handlers.reset();
-    return { pages: 0, titles };
+    return { pages: 0, settings };
   },
 
   /** @param {{manual: any, pages: string[]}} a */
@@ -64,7 +66,7 @@ const handlers = {
       pages.forEach((text, i) => s.put(text, manual.id * PAGE_ID + i + 1));
       t.objectStore('manuals').put(manual, manual.path);
     });
-    const title = `${titles[manual.path] || ''} ${manual.title} ${manual.name}`;
+    const title = `${settings.fixes[manual.path]?.title || ''} ${manual.title} ${manual.name}`;
     ms.addAll(pages.map((text, i) => ({ id: manual.id * PAGE_ID + i + 1, title, section: sectionAt(manual.sections, i + 1), text })));
     dirty = true;
   },
@@ -112,7 +114,7 @@ const handlers = {
       s.getAllKeys().onsuccess = (e) => { keys = /** @type {any} */ (e.target).result; };
       s.getAll().onsuccess = (e) => { texts = /** @type {any} */ (e.target).result; };
     });
-    const parts = [JSON.stringify({ format: FORMAT, settings: { opens: [...opens], titles } }), '\n', JSON.stringify(ms), '\n', JSON.stringify(manuals), '\n'];
+    const parts = [JSON.stringify({ format: FORMAT, settings: { ...settings, opens: [...opens] } }), '\n', JSON.stringify(ms), '\n', JSON.stringify(manuals), '\n'];
     for (let i = 0; i < keys.length; i++) parts.push(JSON.stringify([keys[i], texts[i]]), '\n');
     return new Response(new Blob(parts).stream().pipeThrough(new CompressionStream('gzip'))).blob();
   },
@@ -136,29 +138,38 @@ const handlers = {
       });
     }
     opens = new Map(meta.settings?.opens || []);
-    titles = meta.settings?.titles || {};
+    settings = { fixes: meta.settings?.fixes || {}, typeNames: meta.settings?.typeNames || {} };
     await tx(db, ['manuals', 'kv'], 'readwrite', (t) => {
       for (const m of manuals) t.objectStore('manuals').put(m, m.path);
       t.objectStore('kv').put(lines[1], 'index');
       t.objectStore('kv').put(FORMAT, 'format');
       t.objectStore('kv').put([...opens], 'opens');
-      t.objectStore('kv').put(titles, 'titles');
+      t.objectStore('kv').put(settings, 'settings');
     });
     ms = next;
     dirty = false;
     return manuals;
   },
 
-  /** Sets (or with '' clears) the name you gave a manual, and makes it searchable. @param {{manual: any, title: string}} a */
-  async rename({ manual, title }) {
-    if (title) titles[manual.path] = title;
-    else delete titles[manual.path];
-    await tx(db, 'kv', 'readwrite', (t) => t.objectStore('kv').put(titles, 'titles'));
+  /**
+   * Saves your corrections for a manual (empty fields go back to automatic) and, optionally, a
+   * plain name for a document type. A corrected name becomes searchable.
+   * @param {{manual: any, fix: {title?: string, rev?: string, type?: string}, typeName?: {code: string, name: string}}} a
+   */
+  async fix({ manual, fix, typeName: type }) {
+    const clean = Object.fromEntries(Object.entries(fix).filter(([, v]) => v));
+    if (Object.keys(clean).length) settings.fixes[manual.path] = clean;
+    else delete settings.fixes[manual.path];
+    if (type?.code) {
+      if (type.name) settings.typeNames[type.code] = type.name;
+      else delete settings.typeNames[type.code];
+    }
+    await saveSettings();
     const ids = Array.from({ length: manual.pages }, (_, i) => manual.id * PAGE_ID + i + 1);
     const t = await texts(ids);
     await handlers.add({ manual, pages: ids.map((id) => t.get(id) ?? '') });
     await handlers.save();
-    return titles;
+    return settings;
   },
 
   /** @param {{manualId: number}} a */

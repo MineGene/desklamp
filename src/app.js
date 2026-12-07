@@ -5,7 +5,7 @@ export {};
 /** @typedef {{path: string, name: string, size: number, modified: number, file: () => Promise<File>}} Entry */
 /**
  * @typedef {{id: number, path: string, name: string, title: string, size: number, modified: number, pages: number, empty: number,
- *   error?: string, rev?: string, sections?: any[][], printed?: string[]}} Manual
+ *   error?: string, rev?: string, sections?: any[][], detected?: boolean, printed?: string[]}} Manual
  */
 /** @typedef {{id: number, tier: number, terms: string[]}} Hit */
 /** @typedef {FileSystemDirectoryHandle & {queryPermission(o: object): Promise<string>, requestPermission(o: object): Promise<string>}} Folder */
@@ -22,10 +22,19 @@ const DOC_OPTS = { isEvalSupported: false, enableXfa: false, stopAtErrors: false
 const db = openDb();
 const pageOf = (/** @type {number} */ id) => id % PAGE_ID;
 const manualOf = (/** @type {number} */ id) => Math.floor(id / PAGE_ID);
-/** Names you gave manuals, by file path; shared with other PCs through the index. @type {Record<string, string>} */
-let titles = {};
+/**
+ * Your corrections (by file path) and plain names for document types, shared with other PCs.
+ * @type {{fixes: Record<string, {title?: string, rev?: string, type?: string}>, typeNames: Record<string, string>}}
+ */
+let settings = { fixes: {}, typeNames: {} };
+const fixOf = (/** @type {Manual} */ m) => settings.fixes[m.path] || {};
 /** A manual's friendly name: your name for it, else the heading on its first page, else its file name. */
-const display = (/** @type {Manual} */ m) => titles[m.path] || m.title || m.name.replace(/\.pdf$/i, '');
+const display = (/** @type {Manual} */ m) => fixOf(m).title || m.title || m.name.replace(/\.pdf$/i, '');
+const revOf = (/** @type {Manual} */ m) => fixOf(m).rev || m.rev || '';
+/** Document type code from file names like XX-YY-07-FO-0004 (two letters after a two-digit group). */
+const autoType = (/** @type {Manual} */ m) => m.name.match(/-\d{2}-([A-Za-z]{2,3})-\d/)?.[1].toUpperCase() || '';
+const typeOf = (/** @type {Manual} */ m) => fixOf(m).type || autoType(m);
+const typeName = (/** @type {string} */ code) => settings.typeNames[code] || code;
 
 // ---- Index worker ----
 const indexer = new Worker(libUrl('lib-index-worker'));
@@ -58,6 +67,7 @@ let reading = null;
 /** @type {{el: HTMLElement, hit?: Hit, more?: number}[]} */ let opts = [];
 let selected = 0;
 /** @type {Set<number>} */ const expanded = new Set();
+let typeFilter = '*';
 
 const remember = (/** @type {Manual} */ m) => { manuals.set(m.path, m); byId.set(m.id, m); nextId = Math.max(nextId, m.id + 1); };
 
@@ -123,7 +133,7 @@ async function loadShared(always) {
   $('progress').textContent = 'Loading the index from OneDrive…';
   const list = await call('importBlob', { blob: f });
   if (list) {
-    titles = (await call('init')).titles;
+    settings = (await call('init')).settings;
     manuals.clear();
     byId.clear();
     nextId = 1;
@@ -263,6 +273,7 @@ async function readOne(e, w, g) {
     const doc = await task.promise;
     const info = /** @type {any} */ (await doc.getMetadata().catch(() => null))?.info;
     m.sections = await sectionsOf(doc);
+    m.detected = !m.sections.length;
     m.printed = [];
     for (let p = 1; p <= doc.numPages && g === gen; p++) {
       const page = await doc.getPage(p);
@@ -271,6 +282,7 @@ async function readOne(e, w, g) {
       if (p === 1) m.title = titleOf(tc.items, info?.Title);
       if (p <= 2 && !m.rev) m.rev = revisionOf(t, e.name);
       m.printed.push(printedPage(t, doc.numPages));
+      if (m.detected && m.sections.length < 500) for (const [depth, title] of headingsOf(tc.items)) m.sections.push([p, depth, title]);
       page.cleanup();
       if (t.trim().length < 20) m.empty++;
       pages.push(t);
@@ -282,6 +294,7 @@ async function readOne(e, w, g) {
   }
   if (g !== gen) return;
   m.pages = pages.length;
+  if (!m.sections?.length) { delete m.sections; delete m.detected; }
   // Trust printed page numbers only when most pages show them with the same total.
   const totals = (m.printed || []).map((x) => x.split(' of ')[1]).filter(Boolean);
   const total = totals.sort((a, b) => totals.filter((t) => t === b).length - totals.filter((t) => t === a).length)[0];
@@ -334,6 +347,36 @@ async function sectionsOf(doc) {
   };
   await walk(await doc.getOutline().catch(() => null), 0);
   return out.sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * Numbered headings on a page ("3.4 Removal") set larger than its body text, as [depth, title].
+ * Used for manuals without bookmarks.
+ * @param {any[]} items
+ */
+function headingsOf(items) {
+  /** @type {Map<number, {h: number, t: string}>} */
+  const lines = new Map();
+  /** @type {Map<number, number>} */
+  const chars = new Map();
+  for (const it of items) {
+    if (!it.str?.trim()) continue;
+    const h = Math.round(Math.hypot(it.transform[2], it.transform[3]));
+    chars.set(h, (chars.get(h) || 0) + it.str.length);
+    const y = Math.round(it.transform[5] / 2);
+    const l = lines.get(y) || { h: 0, t: '' };
+    l.h = Math.max(l.h, h);
+    l.t += `${l.t ? ' ' : ''}${it.str.trim()}`;
+    lines.set(y, l);
+  }
+  const body = [...chars].sort((a, b) => b[1] - a[1])[0]?.[0] || 0;
+  /** @type {[number, string][]} */
+  const out = [];
+  for (const l of lines.values()) {
+    const m = l.h >= body * 1.15 && l.t.replace(/\s+/g, ' ').match(/^((\d{1,2})(\.\d{1,2}){0,3})\.?\s+(\p{Lu}[\p{L}\p{N} ,&/()'-]{2,80})$/u);
+    if (m) out.push([m[1].split('.').length - 1, `${m[1]} ${m[4].trim()}`]);
+  }
+  return out;
 }
 
 /**
@@ -429,7 +472,7 @@ function optEl(h) {
   const m = byId.get(manualOf(h.id));
   const n = pageOf(h.id);
   const printed = m?.printed?.[n - 1];
-  const section = sectionAt(m?.sections, n);
+  const section = sectionAt(m?.sections, n) && `${m?.detected ? '≈ ' : ''}${sectionAt(m?.sections, n)}`;
   pg.textContent = [`Page ${n}${printed ? ` (printed ${printed})` : ''}`, section, ['', 'some words', 'all words', 'exact phrase'][h.tier]].filter(Boolean).join(' · ');
   const sn = document.createElement('div');
   sn.className = 'sn';
@@ -459,7 +502,8 @@ function groupEl(m, label) {
   if (m) {
     g.dataset.path = m.path;
     const s = document.createElement('small');
-    s.textContent = `  ${m.path.replace(/\.pdf$/i, '')}${m.rev ? ` · Rev ${m.rev}` : ''}`;
+    const type = typeOf(m), rev = revOf(m);
+    s.textContent = `  ${[m.path.replace(/\.pdf$/i, ''), type && typeName(type), rev && `Rev ${rev}`].filter(Boolean).join(' · ')}`;
     h2.append(s);
   }
   g.append(h2);
@@ -475,20 +519,21 @@ function render(keepId = 0) {
   opts = [];
   $('q').setAttribute('aria-expanded', String(!!res?.hits.length));
   $('empty').textContent = res && !res.hits.length ? `No results for “${$('q').value.trim()}”.` : '';
-  if (!res?.hits.length) { selected = 0; showStatus(); preview(); return; }
+  if (!res?.hits.length) { selected = 0; $('types').replaceChildren(); showStatus(); preview(); return; }
+  const hits = typeButtons(res.hits);
   /** @type {Map<number, Hit[]>} */
   const groups = new Map();
-  for (const h of res.hits) {
+  for (const h of hits) {
     const id = manualOf(h.id);
     if (!groups.has(id)) groups.set(id, []);
     groups.get(id)?.push(h);
   }
-  const top = res.hits[0];
+  const top = hits[0];
   const tg = groupEl(byId.get(manualOf(top.id)), 'Top Hit');
   tg.append(optEl(top));
   box.append(tg);
   /** @type {number[]} */
-  const need = [];
+  const need = res.snippets[top.id] ? [] : [top.id];
   let shown = 0;
   for (const [mid, hs] of groups) {
     const rest = hs.filter((h) => h !== top);
@@ -517,6 +562,37 @@ function render(keepId = 0) {
   const k = keepId ? opts.findIndex((o) => o.hit?.id === keepId) : -1;
   select(k >= 0 ? k : 0, k >= 0);
   showStatus();
+}
+
+/**
+ * Buttons to narrow results to one document type, with how many manuals of each matched.
+ * Returns the hits for the chosen type.
+ * @param {Hit[]} hits
+ */
+function typeButtons(hits) {
+  /** @type {Map<string, Set<number>>} */
+  const types = new Map();
+  for (const h of hits) {
+    const m = byId.get(manualOf(h.id));
+    const t = m ? typeOf(m) : '';
+    if (!types.has(t)) types.set(t, new Set());
+    types.get(t)?.add(manualOf(h.id));
+  }
+  if (!types.has(typeFilter)) typeFilter = '*';
+  const bar = $('types');
+  bar.replaceChildren();
+  if (types.size > 1) {
+    const all = new Set(hits.map((h) => manualOf(h.id))).size;
+    for (const [t, n] of [['*', all], ...[...types].sort((a, b) => b[1].size - a[1].size).map(([t, ms]) => [t, ms.size])]) {
+      const b = document.createElement('button');
+      b.textContent = `${t === '*' ? 'All' : t ? typeName(String(t)) : 'Other'} ${n}`;
+      b.setAttribute('aria-pressed', String(t === typeFilter));
+      b.dataset.type = String(t);
+      b.onclick = () => { typeFilter = String(t); render(); $('q').focus(); };
+      bar.append(b);
+    }
+  }
+  return typeFilter === '*' ? hits : hits.filter((h) => { const m = byId.get(manualOf(h.id)); return (m ? typeOf(m) : '') === typeFilter; });
 }
 
 /** @param {number[]} ids */
@@ -564,15 +640,33 @@ async function openHit(h) {
   call('opened', { manualId: m.id });
 }
 
-/** Lets you correct a manual's name; an empty name goes back to the automatic one. @param {Hit} h */
-async function rename(h) {
+/** Lets you correct a manual's name, revision and type; empty fields go back to automatic. @param {Hit} h */
+function rename(h) {
   const m = byId.get(manualOf(h.id));
   if (!m) return;
-  const name = prompt(`Name for ${m.name}\n(leave empty to use the name found in the manual)`, display(m));
-  if (name === null) return;
-  titles = await call('rename', { manual: m, title: name.trim() });
-  render(h.id);
-  pushIndex();
+  const d = $('edit');
+  const f = fixOf(m);
+  $('edit-file').textContent = m.path;
+  $('edit-title').value = f.title || '';
+  $('edit-title').placeholder = m.title || m.name.replace(/\.pdf$/i, '');
+  $('edit-rev').value = f.rev || '';
+  $('edit-rev').placeholder = m.rev || 'none found';
+  $('edit-type').value = f.type || '';
+  $('edit-type').placeholder = autoType(m) || 'none found';
+  const code = typeOf(m);
+  $('edit-typename-wrap').hidden = !code;
+  $('edit-typename-code').textContent = code;
+  $('edit-typename').value = settings.typeNames[code] || '';
+  d.returnValue = '';
+  d.onclose = async () => {
+    if (d.returnValue !== 'save') return;
+    const fix = { title: $('edit-title').value.trim(), rev: $('edit-rev').value.trim(), type: $('edit-type').value.trim().toUpperCase() };
+    const type = { code: fix.type || autoType(m), name: $('edit-typename').value.trim() };
+    settings = await call('fix', { manual: m, fix, typeName: type });
+    render(h.id);
+    pushIndex();
+  };
+  d.showModal();
 }
 
 // ---- Preview ----
@@ -609,8 +703,8 @@ async function preview() {
   shownId = h.id;
   showNote(`${display(m)}, page ${pageOf(h.id)}`, () => openHit(h), 'Open in Edge');
   const rb = document.createElement('button');
-  rb.textContent = 'Rename';
-  rb.title = 'Give this manual a clearer name (F2)';
+  rb.textContent = 'Edit details';
+  rb.title = 'Correct the name, revision or type (F2)';
   rb.onclick = () => rename(h);
   $('pv-head').append(rb);
   const e = files.get(m.path);
@@ -753,7 +847,7 @@ $('reindex').onclick = async () => {
 addEventListener('resize', schedulePreview);
 
 // ---- Start ----
-titles = (await call('init')).titles; // init clears saved data first if an older, incompatible release made it
+settings = (await call('init')).settings; // init clears saved data first if an older, incompatible release made it
 for (const m of await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manuals').getAll())) remember(m);
 folder = (await kvGet('folder')) || null;
 dataDir = (await kvGet('dataDir')) || null;

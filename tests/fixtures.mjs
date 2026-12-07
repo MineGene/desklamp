@@ -97,7 +97,7 @@ export const MANUALS = {
     title: 'DOC-11-MA-0008',
     pages: [
       ['Confidential and proprietary', '# Hydraulic Accumulator Servicing', 'Document No. DOC-11-MA-0008'],
-      ['Precharge the accumulator to 1500 psi with dry nitrogen.'],
+      ['#14 2 Precharge', 'Precharge the accumulator to 1500 psi with dry nitrogen.'],
     ],
   },
   'DOC-25-MA-0101.pdf': {
@@ -109,6 +109,10 @@ export const MANUALS = {
       ['Compact system installation', 'Install the compact system and test the flush.', 'DOC-25-MA-0101 B 4/4'],
     ],
     bookmarks: [['1 Description', 2, 0], ['2 Maintenance', 3, 0], ['2.1 Removal', 3, 1], ['2.2 Installation', 4, 1]],
+  },
+  'DOC-07-FO-0004.pdf': {
+    title: '',
+    pages: [['# Daily Cleaning Check Form', 'Cleaning start time and finish time', 'DOC-07-FO-0004 A 1/1']],
   },
   'broken.pdf': 'this is not a PDF',
 };

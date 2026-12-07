@@ -243,27 +243,42 @@ test('a second PC loads the index from DeskLamp\'s folder instead of reading eve
   expect(errors).toEqual([]);
 });
 
-test('shows the name from the first page, and a name you give it is kept and searchable', async ({ page }) => {
+test('shows the name from the first page, and corrections are kept and searchable', async ({ page }) => {
   await ready(page);
   await search(page, 'accumulator servicing');
   expect(await topHit(page)).toBe('DOC-11-MA-0008.pdf p1');
-  await expect(page.locator('#results .top h2')).toHaveText('Hydraulic Accumulator Servicing  DOC-11-MA-0008');
+  await expect(page.locator('#results .top h2')).toHaveText('Hydraulic Accumulator Servicing  DOC-11-MA-0008 · MA');
   await search(page, 'nitrogen');
-  page.once('dialog', (d) => d.accept('Accumulator precharge card'));
+  await expect(page.locator('#results .top .pg')).toHaveText('Page 2 · ≈ 2 Precharge · all words');
   await page.keyboard.press('F2');
-  await expect(page.locator('#results .top h2')).toHaveText('Accumulator precharge card  DOC-11-MA-0008');
+  await page.locator('#edit-title').fill('Accumulator precharge card');
+  await page.locator('#edit-rev').fill('C');
+  await page.locator('#edit-typename').fill('Manual');
+  await page.locator('#edit button[value="save"]').click();
+  await expect(page.locator('#results .top h2')).toHaveText('Accumulator precharge card  DOC-11-MA-0008 · Manual · Rev C');
   await search(page, 'precharge card');
   expect(await topHit(page)).toMatch(/^DOC-11-MA-0008\.pdf p/);
   await page.reload();
   await expect(page.locator('#count')).toContainText(`${READABLE} manuals`);
   await search(page, 'nitrogen');
-  await expect(page.locator('#results .top h2')).toHaveText('Accumulator precharge card  DOC-11-MA-0008');
+  await expect(page.locator('#results .top h2')).toHaveText('Accumulator precharge card  DOC-11-MA-0008 · Manual · Rev C');
+});
+
+test('narrows results to one document type', async ({ page }) => {
+  await ready(page);
+  await search(page, 'check');
+  await expect(page.locator('#types button').first()).toHaveText(/^All \d+$/);
+  await expect(page.locator('#types button[data-type="FO"]')).toHaveText('FO 1');
+  await page.locator('#types button[data-type="FO"]').click();
+  await expect(page.locator('#results .group')).toHaveCount(1);
+  await expect(page.locator('#results .top')).toHaveAttribute('data-path', 'DOC-07-FO-0004.pdf');
+  await expect(page.locator('#results .top h2')).toHaveText('Daily Cleaning Check Form  DOC-07-FO-0004 · FO · Rev A');
 });
 
 test('shows section, revision and printed page, and finds pages by section', async ({ page }) => {
   await ready(page);
   await search(page, 'compact system removal');
-  await expect(page.locator('#results .top h2')).toHaveText('Component Maintenance Manual Complete Toilet Module  DOC-25-MA-0101 · Rev B');
+  await expect(page.locator('#results .top h2')).toHaveText('Component Maintenance Manual Complete Toilet Module  DOC-25-MA-0101 · MA · Rev B');
   await expect(page.locator('#results .top .pg')).toHaveText('Page 3 (printed 3 of 4) · 2 Maintenance › 2.1 Removal · exact phrase');
   await search(page, 'toilet installation');
   expect(await topHit(page)).toBe('DOC-25-MA-0101.pdf p4');

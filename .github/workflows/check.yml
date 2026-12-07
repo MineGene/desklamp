@@ -1,9 +1,8 @@
 name: Check
 
+# Runs once, on the pull request. A passing pull request is merged straight away.
 on:
   pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
@@ -32,10 +31,9 @@ jobs:
           path: dist/DeskLamp.html
           retention-days: 30
 
-  # Weekly library updates go in by themselves once the checks pass.
-  merge-updates:
+  merge:
     needs: check
-    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

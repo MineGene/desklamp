@@ -26,6 +26,7 @@
     </ol>
   </section>
   <section id="list" aria-label="Results">
+    <div id="types" role="toolbar" aria-label="Document types"></div>
     <div id="results" role="listbox" aria-label="Results"></div>
     <p id="empty"></p>
   </section>
@@ -45,6 +46,18 @@
   <button id="change">Manuals folder</button>
   <button id="reindex">Reindex</button>
 </footer>
+<dialog id="edit" aria-labelledby="edit-h">
+  <form method="dialog">
+    <h2 id="edit-h">Edit details</h2>
+    <p id="edit-file"></p>
+    <label>Name <input id="edit-title"></label>
+    <label>Revision <input id="edit-rev"></label>
+    <label>Type <input id="edit-type"></label>
+    <label id="edit-typename-wrap">Plain name for all <b id="edit-typename-code"></b> documents <input id="edit-typename"></label>
+    <p class="hint">Leave a field empty to use what DeskLamp found in the manual. Saved for every PC.</p>
+    <menu><button value="save" class="accent">Save</button> <button value="cancel">Cancel</button></menu>
+  </form>
+</dialog>
 <script type="x-lib" id="lib-pdf">/*PDFJS*/</script>
 <script type="x-lib" id="lib-pdf-worker">/*PDFJS_WORKER*/</script>
 <script type="x-lib" id="lib-index-worker">/*INDEX_WORKER*/</script>
