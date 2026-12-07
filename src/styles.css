@@ -82,3 +82,7 @@ footer button { font-size: 12px; padding: 2px 10px; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; } }
 @media (max-width: 760px) { main { grid-template-columns: 1fr; } #preview { display: none; } }
+#changes { width: min(560px, 92vw); }
+#changes-list { max-height: 60vh; overflow: auto; padding: 0; margin: 8px 0; list-style: none; font-size: 13px; }
+#changes-list li { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+#changes-list small { color: var(--dim); }

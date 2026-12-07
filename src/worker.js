@@ -17,6 +17,19 @@ const OPTIONS = {
 const FORMAT = 2;
 let ms = new Index(OPTIONS);
 let dirty = false;
+/**
+ * What changed after a manual was added, removed or re-read, newest last. Kept with the index
+ * so every PC sees it. Capped so it stays small.
+ * @typedef {{at: number, kind: 'added'|'removed'|'changed', path: string, name: string, title: string, rev?: string[], pages: number[], size: number[], modified: number[], changed?: number[], gone?: number, error?: string}} Change
+ * @type {Change[]}
+ */
+let changelog = [];
+const MAX_LOG = 400;
+const MAX_PAGES = 40;
+const saveLog = () => tx(db, 'kv', 'readwrite', (t) => t.objectStore('kv').put(changelog, 'changelog'));
+/** @param {Change} c */
+const record = (c) => { changelog.push(c); if (changelog.length > MAX_LOG) changelog = changelog.slice(-MAX_LOG); };
+const squash = (/** @type {string} */ t) => t.replace(/\s+/g, ' ').trim();
 /** @type {Map<number, number>} manual id -> times opened */
 let opens = new Map();
 /** Your corrections, which always win over what was worked out from the PDF. */
@@ -49,6 +62,7 @@ const handlers = {
     opens = new Map((await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('opens'))) || []);
     settings = { fixes: {}, typeNames: {}, ...(await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('settings'))) };
     const format = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('format'));
+    changelog = (await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('changelog'))) || [];
     if (json && format === FORMAT) {
       try { ms = Index.loadJSON(json, OPTIONS); return { pages: ms.documentCount, settings }; } catch { /* rebuild below */ }
     }
@@ -56,9 +70,31 @@ const handlers = {
     return { pages: 0, settings };
   },
 
-  /** @param {{manual: any, pages: string[]}} a */
-  async add({ manual, pages }) {
+  /** @param {{manual: any, pages: string[], log?: boolean}} a log: note the change in the changelog */
+  async add({ manual, pages, log }) {
     const old = await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manuals').get(manual.path));
+    if (log) {
+      /** @type {Change} */
+      const c = {
+        at: Date.now(), kind: old ? 'changed' : 'added', path: manual.path, name: manual.name,
+        title: settings.fixes[manual.path]?.title || manual.title || '',
+        pages: [old?.pages ?? 0, manual.pages], size: [old?.size ?? 0, manual.size], modified: [old?.modified ?? 0, manual.modified],
+      };
+      if (old && (old.rev || manual.rev) && old.rev !== manual.rev) c.rev = [old.rev || '', manual.rev || ''];
+      if (manual.error) c.error = manual.error;
+      if (old && !manual.error) {
+        // Light page diff by text: a page counts as changed if no page of the old file has the same text,
+        // so inserting a page early on does not flag every page after it.
+        const before = await texts(Array.from({ length: old.pages }, (_, i) => old.id * PAGE_ID + i + 1));
+        const oldSet = new Set([...before.values()].map(squash));
+        const newSet = new Set(pages.map(squash));
+        c.changed = pages.flatMap((t, i) => (oldSet.has(squash(t)) ? [] : [i + 1]));
+        c.gone = [...oldSet].filter((t) => !newSet.has(t)).length;
+        if (c.changed.length > MAX_PAGES) c.changed.length = MAX_PAGES;
+      }
+      record(c);
+      await saveLog();
+    }
     if (old) discard(old);
     await tx(db, ['pages', 'manuals'], 'readwrite', (t) => {
       const s = t.objectStore('pages');
@@ -71,8 +107,13 @@ const handlers = {
     dirty = true;
   },
 
-  /** @param {{manual: any}} a */
-  async remove({ manual }) {
+  /** @param {{manual: any, log?: boolean}} a */
+  async remove({ manual, log }) {
+    if (log) {
+      record({ at: Date.now(), kind: 'removed', path: manual.path, name: manual.name, title: settings.fixes[manual.path]?.title || manual.title || '',
+        pages: [manual.pages, 0], size: [manual.size, 0], modified: [manual.modified, 0] });
+      await saveLog();
+    }
     discard(manual);
     await tx(db, ['pages', 'manuals'], 'readwrite', (t) => {
       t.objectStore('pages').delete(IDBKeyRange.bound(manual.id * PAGE_ID, manual.id * PAGE_ID + PAGE_ID - 1));
@@ -87,7 +128,9 @@ const handlers = {
       t.objectStore('pages').clear();
       t.objectStore('manuals').clear();
       t.objectStore('kv').delete('index');
+      t.objectStore('kv').delete('changelog');
     });
+    changelog = [];
     dirty = false;
   },
 
@@ -114,7 +157,7 @@ const handlers = {
       s.getAllKeys().onsuccess = (e) => { keys = /** @type {any} */ (e.target).result; };
       s.getAll().onsuccess = (e) => { texts = /** @type {any} */ (e.target).result; };
     });
-    const parts = [JSON.stringify({ format: FORMAT, settings: { ...settings, opens: [...opens] } }), '\n', JSON.stringify(ms), '\n', JSON.stringify(manuals), '\n'];
+    const parts = [JSON.stringify({ format: FORMAT, settings: { ...settings, opens: [...opens] }, changelog }), '\n', JSON.stringify(ms), '\n', JSON.stringify(manuals), '\n'];
     for (let i = 0; i < keys.length; i++) parts.push(JSON.stringify([keys[i], texts[i]]), '\n');
     return new Response(new Blob(parts).stream().pipeThrough(new CompressionStream('gzip'))).blob();
   },
@@ -139,7 +182,9 @@ const handlers = {
     }
     opens = new Map(meta.settings?.opens || []);
     settings = { fixes: meta.settings?.fixes || {}, typeNames: meta.settings?.typeNames || {} };
+    changelog = meta.changelog || [];
     await tx(db, ['manuals', 'kv'], 'readwrite', (t) => {
+      t.objectStore('kv').put(changelog, 'changelog');
       for (const m of manuals) t.objectStore('manuals').put(m, m.path);
       t.objectStore('kv').put(lines[1], 'index');
       t.objectStore('kv').put(FORMAT, 'format');
@@ -171,6 +216,8 @@ const handlers = {
     await handlers.save();
     return settings;
   },
+
+  async changes() { return changelog; },
 
   /** @param {{manualId: number}} a */
   async opened({ manualId }) {
