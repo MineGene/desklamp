@@ -49,12 +49,25 @@ function discard(m) {
 async function texts(ids) {
   /** @type {Map<number, string>} */
   const out = new Map();
-  await tx(db, 'pages', 'readonly', (t) => {
-    const s = t.objectStore('pages');
-    for (const id of ids) s.get(id).onsuccess = (e) => out.set(id, /** @type {IDBRequest} */ (e.target).result ?? '');
-  });
+  /** @type {number[]} */
+  const need = [];
+  for (const id of ids) {
+    const c = textCache.get(id);
+    if (c === undefined) need.push(id); else out.set(id, c);
+  }
+  if (need.length) {
+    await tx(db, 'pages', 'readonly', (t) => {
+      const s = t.objectStore('pages');
+      for (const id of need) s.get(id).onsuccess = (e) => out.set(id, /** @type {IDBRequest} */ (e.target).result ?? '');
+    });
+    for (const id of need) textCache.set(id, out.get(id) ?? '');
+    // Keep the most recent pages only; consecutive keystrokes mostly ask for the same ones.
+    while (textCache.size > 600) textCache.delete(/** @type {number} */ (textCache.keys().next().value));
+  }
   return out;
 }
+/** Recently read page text, so typing another letter does not read the same pages again. @type {Map<number, string>} */
+const textCache = new Map();
 
 const handlers = {
   async init() {
@@ -96,6 +109,7 @@ const handlers = {
       await saveLog();
     }
     if (old) discard(old);
+    textCache.clear();
     await tx(db, ['pages', 'manuals'], 'readwrite', (t) => {
       const s = t.objectStore('pages');
       if (old) s.delete(IDBKeyRange.bound(old.id * PAGE_ID, old.id * PAGE_ID + PAGE_ID - 1));
@@ -115,6 +129,7 @@ const handlers = {
       await saveLog();
     }
     discard(manual);
+    textCache.clear();
     await tx(db, ['pages', 'manuals'], 'readwrite', (t) => {
       t.objectStore('pages').delete(IDBKeyRange.bound(manual.id * PAGE_ID, manual.id * PAGE_ID + PAGE_ID - 1));
       t.objectStore('manuals').delete(manual.path);
@@ -124,6 +139,7 @@ const handlers = {
 
   async reset() {
     ms = new Index(OPTIONS);
+    textCache.clear();
     await tx(db, ['pages', 'manuals', 'kv'], 'readwrite', (t) => {
       t.objectStore('pages').clear();
       t.objectStore('manuals').clear();
@@ -171,6 +187,7 @@ const handlers = {
     const manuals = JSON.parse(lines[2]);
     await handlers.reset();
     for (let i = 3; i < lines.length; i += 2000) {
+      textCache.clear();
       await tx(db, 'pages', 'readwrite', (t) => {
         const s = t.objectStore('pages');
         for (const line of lines.slice(i, i + 2000)) {
@@ -240,7 +257,7 @@ const handlers = {
     const acc = new Map();
     pq.slots.forEach((slot, i) => {
       const res = ms.search(slot, {
-        prefix: (/** @type {string} */ term) => i === last && typingLast && term.length >= 2,
+        prefix: (/** @type {string} */ term) => i === last && typingLast && term.length >= 3,
         fuzzy: (/** @type {string} */ term) => (/\d/.test(term) ? false : term.length >= 7 ? 2 : term.length >= 5 ? 1 : false),
         boost: { title: 3, section: 2 },
       });
