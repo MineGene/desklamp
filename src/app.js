@@ -559,10 +559,12 @@ function groupEl(m, label) {
     g.classList.add('top');
     const l = document.createElement('div');
     l.className = 'label';
+    l.setAttribute('aria-hidden', 'true');
     l.textContent = label;
     g.append(l);
   }
   const h2 = document.createElement('h2');
+  h2.setAttribute('aria-hidden', 'true'); // the group's aria-label carries the same text; a listbox may only hold options
   h2.textContent = m ? display(m) : 'Manual';
   if (m) {
     g.dataset.path = m.path;
