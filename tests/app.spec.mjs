@@ -44,6 +44,10 @@ async function ready(page, folder = join(dir, 'Manuals')) {
     delete window.showDirectoryPicker;
     window.copied = [];
     navigator.clipboard.writeText = async (t) => { window.copied.push(t); };
+    // Record what gets opened: the test browser has no PDF viewer, so the new tab itself may stay blank.
+    window.opened = [];
+    const open = window.open.bind(window);
+    window.open = (url, ...rest) => { window.opened.push(String(url)); return open(url, ...rest); };
   });
   await page.goto(PAGE);
   await page.locator('#pick-old').setInputFiles(folder);
@@ -102,8 +106,8 @@ test('keyboard: arrows move, Enter opens the page, Ctrl+C copies, Esc clears', a
   await expect(page.locator('#results .top .opt')).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('Control+c');
   expect(await page.evaluate(() => window.copied)).toEqual(['Hydraulic Pump HP-200, page 2']);
-  const [tab] = await Promise.all([page.waitForEvent('popup'), page.keyboard.press('Enter')]);
-  await expect.poll(() => tab.url()).toMatch(/^blob:.*#page=2$/);
+  await Promise.all([page.waitForEvent('popup'), page.keyboard.press('Enter')]);
+  expect(await page.evaluate(() => window.opened)).toEqual([expect.stringMatching(/^blob:.*#page=2$/)]);
   await search(page, 'gear');
   await page.keyboard.press('ArrowDown');
   await expect(page.locator('.opt[aria-selected="true"]')).not.toHaveClass(/top/);
