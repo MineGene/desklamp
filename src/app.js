@@ -14,7 +14,7 @@ export {};
  */
 /** @typedef {{id: number, tier: number, terms: string[]}} Hit */
 /** @typedef {FileSystemDirectoryHandle & {queryPermission(o: object): Promise<string>, requestPermission(o: object): Promise<string>}} Folder */
-/** @typedef {{hits: Hit[], snippets: Record<number, {t: string, m: number[][]}>, pq: Query, total: number}} Results */
+/** @typedef {{hits: Hit[], snippets: Record<number, {h: string, hm: number[][], t: string, m: number[][]}>, pq: Query, total: number}} Results */
 
 const $ = (/** @type {string} */ id) => /** @type {any} */ (document.getElementById(id));
 const libUrl = (/** @type {string} */ id) => URL.createObjectURL(new Blob([$(id).textContent], { type: 'text/javascript' }));
@@ -518,26 +518,56 @@ function bareNumber(text) {
 
 /**
  * Drops lines that repeat across many pages of one manual while sitting at the top or bottom of
- * the page: running headers, footers, banners and legal notices. Digits are ignored when
- * comparing, so "page 3" and "page 4" count as the same line. Revision and page numbers are read
- * from the full text before this runs.
+ * the page: running headers, footers, banners and legal notices. Digits, case and punctuation are
+ * ignored when comparing, so "page 3" and "page 4" count as the same line. The first 5 lines at
+ * each edge qualify on their own; a longer wrapped notice is followed up to 15 lines in as long as
+ * the lines stay repeated, and a line that is only a piece of a repeated notice (wrapped
+ * differently on another page) goes too. Revision and page numbers are read from the full text
+ * before this runs.
  * @param {string[]} pages @returns {string[]}
  */
 function stripRepeats(pages) {
-  const EDGE = 5;
-  const key = (/** @type {string} */ l) => l.toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
-  const edges = pages.map((t) => {
-    const lines = t.split('\n').map((l, i) => ({ i, k: key(l) })).filter((l) => l.k);
-    return new Set([...lines.slice(0, EDGE), ...lines.slice(-EDGE)].map((l) => l.i));
-  });
+  const EDGE = 5, REACH = 15;
+  const key = (/** @type {string} */ l) => l.toLowerCase().replace(/\d+/g, '#').replace(/[^\p{L}\p{N}#]/gu, '');
+  const split = pages.map((t) => t.split('\n'));
+  /** The line numbers from the top (dir 1) or bottom (dir -1) that are in reach, nearest first. */
+  const reach = (/** @type {string[]} */ lines, /** @type {number} */ dir) => {
+    const out = [];
+    for (let i = dir > 0 ? 0 : lines.length - 1; i >= 0 && i < lines.length && out.length < REACH; i += dir) if (key(lines[i])) out.push(i);
+    return out;
+  };
+  const zones = split.map((lines) => [reach(lines, 1), reach(lines, -1)]);
   /** @type {Map<string, number>} */
   const seen = new Map();
-  pages.forEach((t, p) => {
-    const lines = t.split('\n');
-    for (const k of new Set([...edges[p]].map((i) => key(lines[i])))) seen.set(k, (seen.get(k) || 0) + 1);
+  split.forEach((lines, p) => {
+    for (const k of new Set(zones[p].flat().map((i) => key(lines[i])))) seen.set(k, (seen.get(k) || 0) + 1);
   });
   const need = Math.max(2, Math.ceil(pages.length * 0.3));
-  return pages.map((t, p) => t.split('\n').filter((l, i) => !edges[p].has(i) || (seen.get(key(l)) || 0) < need).join('\n'));
+  /** Walks one edge; returns the lines to drop. @param {string[]} lines @param {number[]} order @param {(k: string) => boolean} isRepeat */
+  const walk = (lines, order, isRepeat) => {
+    /** @type {number[]} */
+    const out = [];
+    let last = -3;
+    for (let n = 0; n < order.length; n++) {
+      if (n >= EDGE && n - last > 2) break;
+      if (isRepeat(key(lines[order[n]]))) { out.push(order[n]); last = n; }
+    }
+    return out;
+  };
+  const exact = (/** @type {string} */ k) => (seen.get(k) || 0) >= need;
+  // Pieces of repeated notices, to recognise the same notice wrapped differently on another page.
+  const blobs = new Set();
+  split.forEach((lines, p) => {
+    for (const order of zones[p]) {
+      const run = walk(lines, order, exact).sort((a, b) => a - b).map((i) => key(lines[i])).join('');
+      if (run.length >= 12 && blobs.size < 20) blobs.add(run);
+    }
+  });
+  const piece = (/** @type {string} */ k) => exact(k) || (k.length >= 12 && [...blobs].some((b) => b.includes(k)));
+  return split.map((lines, p) => {
+    const drop = new Set(zones[p].flatMap((order) => walk(lines, order, piece)));
+    return lines.filter((_, i) => !drop.has(i)).join('\n');
+  });
 }
 
 /** Page text, with spaces where the PDF leaves gaps and line breaks where lines end. @param {any[]} items */
@@ -584,18 +614,31 @@ function refreshSoon(now = false) {
   runSearch(opts[selected]?.hit?.id || -1);
 }
 
-/** @param {HTMLElement} el @param {{t: string, m: number[][]}|undefined} s */
+/** @param {HTMLElement} el @param {{h: string, hm: number[][], t: string, m: number[][]}|undefined} s */
 function fillSnippet(el, s) {
   if (!s) { el.textContent = ''; return; }
-  let at = 0;
-  for (const [a, b] of s.m) {
-    el.append(s.t.slice(at, a));
-    const mk = document.createElement('mark');
-    mk.textContent = s.t.slice(a, b);
-    el.append(mk);
-    at = b;
+  /** @param {HTMLElement} to @param {string} t @param {number[][]} m */
+  const put = (to, t, m) => {
+    let at = 0;
+    for (const [a, b] of m) {
+      to.append(t.slice(at, a));
+      const mk = document.createElement('mark');
+      mk.textContent = t.slice(a, b);
+      to.append(mk);
+      at = b;
+    }
+    to.append(t.slice(at));
+  };
+  if (s.h) {
+    const h = document.createElement('strong');
+    h.className = 'sh';
+    put(h, s.h, s.hm);
+    el.append(h);
   }
-  el.append(s.t.slice(at));
+  const body = document.createElement('span');
+  body.className = 'sb';
+  put(body, s.t, s.m);
+  el.append(body);
 }
 
 /** @param {Hit} h */

@@ -142,6 +142,16 @@ export const MANUALS = {
     title: 'Numbered Pages',
     pages: Array.from({ length: 5 }, (_, i) => [`Gauge ${['alpha', 'bravo', 'charlie', 'delta', 'echo'][i]} procedure`, `Body line ${['one', 'two', 'three', 'four', 'five'][i]}`, `- ${i + 3} -`]),
   },
+  'Service Guide.pdf': {
+    title: 'Service Guide',
+    pages: Array.from({ length: 6 }, (_, i) => [
+      'Unauthorised copying, use or disclosure of this document without', 'prior written authorisation from Example Corporation is', 'strictly prohibited', 'Printed copies are uncontrolled', `Service Guide ${i + 1}`,
+      ...(i === 3
+        ? ['11.1 Widget Replacement', 'Isolate the power supply.', 'Remove the widget cover screws.', 'Lift out the widget assembly.']
+        : [`${i + 1}.0 Overview ${['', 'alpha', 'beta', 'gamma', 'delta', 'epsilon'][i]}`, 'General notes only.']),
+      'Example Corporation, 1 Main Street', 'Document SG-01 revision B', 'Subject to export control', `page ${i + 1} of 6`,
+    ]),
+  },
   'broken.pdf': 'this is not a PDF',
 };
 

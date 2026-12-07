@@ -294,7 +294,7 @@ const handlers = {
     });
     const missing = want.filter((h) => !tx1.has(h.id)).map((h) => h.id);
     const tx2 = missing.length ? await texts(missing) : new Map();
-    /** @type {Record<number, {t: string, m: number[][]}>} */
+    /** @type {Record<number, {h: string, hm: number[][], t: string, m: number[][]}>} */
     const snippets = {};
     for (const h of want) snippets[h.id] = snippet(tx1.get(h.id) ?? tx2.get(h.id) ?? '', { ...pq, terms: h.terms });
     return { hits, snippets, pq, total: list.length };
@@ -304,7 +304,7 @@ const handlers = {
   async snippets({ q, hits }) {
     const pq = parseQuery(q);
     const t = await texts(hits.map((h) => h.id));
-    /** @type {Record<number, {t: string, m: number[][]}>} */
+    /** @type {Record<number, {h: string, hm: number[][], t: string, m: number[][]}>} */
     const out = {};
     for (const h of hits) out[h.id] = snippet(t.get(h.id) ?? '', { ...pq, terms: h.terms });
     return out;

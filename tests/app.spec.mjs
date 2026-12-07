@@ -139,6 +139,17 @@ test('running headers and footers are not indexed, but real content is', async (
   expect(await topHit(page)).toBe('Pump Servicing.pdf p3');
 });
 
+test('snippets show the heading above the match and keep line breaks, without footer text', async ({ page }) => {
+  await ready(page);
+  await search(page, 'widget cover screws');
+  const hit = page.locator('#results .top .opt');
+  await expect(hit.locator('.sh')).toHaveText('11.1 Widget Replacement');
+  await expect(hit.locator('.sb')).toContainText('Remove the widget cover screws.');
+  const text = await hit.locator('.sn').innerText();
+  expect(text).not.toMatch(/strictly prohibited|authorisation/i);
+  expect(await hit.locator('.sb').innerText()).toContain('\n');
+});
+
 test('every keyboard character can be typed without errors', async ({ page }) => {
   const errors = await ready(page);
   const chars = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('');
