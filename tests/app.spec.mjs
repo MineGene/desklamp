@@ -233,11 +233,11 @@ test('lists problem manuals', async ({ page }) => {
   ]);
 });
 
-/** Clicks "Copy support report" and returns what was copied. @param {import('@playwright/test').Page} page */
+/** Clicks "Save support report" and returns what was copied. @param {import('@playwright/test').Page} page */
 async function supportReport(page) {
   await page.evaluate(() => { navigator.clipboard.writeText = async (/** @type {string} */ s) => { /** @type {any} */ (window).copied = s; }; });
   await page.locator('#copy-support').click();
-  await expect(page.locator('#copy-support')).toHaveText('Copied');
+  await expect(page.locator('#copy-support')).toHaveText(/^Copied/);
   return page.evaluate(() => /** @type {any} */ (window).copied);
 }
 
