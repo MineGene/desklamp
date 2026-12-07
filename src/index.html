@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data:; font-src blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>DeskLamp</title>
+<style>/*STYLES*/</style>
+</head>
+<body>
+<header>
+  <input id="q" type="search" role="combobox" aria-label="Search manuals" placeholder="Search manuals" aria-controls="results"
+    aria-expanded="false" aria-autocomplete="list" autocomplete="off" spellcheck="false" autofocus>
+</header>
+<main>
+  <section id="setup" hidden>
+    <h1>Choose your manuals folder</h1>
+    <p>DeskLamp reads every PDF in the folder once on this PC, then only new or changed ones. You can search while it reads. Nothing leaves this PC.</p>
+    <button id="pick" class="accent">Choose folder</button>
+    <label id="pick-old-wrap" hidden>Choose folder <input id="pick-old" type="file" webkitdirectory></label>
+  </section>
+  <section id="list" aria-label="Results">
+    <div id="results" role="listbox" aria-label="Results"></div>
+    <p id="empty"></p>
+  </section>
+  <section id="preview" aria-label="Page preview">
+    <div id="pv-head"></div>
+    <div id="pv-body"><canvas id="pv-canvas"></canvas><canvas id="pv-marks"></canvas></div>
+  </section>
+</main>
+<footer>
+  <span id="count" role="status" aria-live="polite"></span>
+  <span id="progress"></span>
+  <details id="problems" hidden><summary></summary><ul></ul></details>
+  <span class="grow"></span>
+  <button id="reconnect" hidden>Reconnect folder</button>
+  <label id="recheck-wrap" hidden>Check folder <input id="recheck" type="file" webkitdirectory></label>
+  <button id="change">Change folder</button>
+  <button id="reindex">Reindex</button>
+</footer>
+<script type="x-lib" id="lib-pdf">/*PDFJS*/</script>
+<script type="x-lib" id="lib-pdf-worker">/*PDFJS_WORKER*/</script>
+<script type="x-lib" id="lib-index-worker">/*INDEX_WORKER*/</script>
+<script>/*SEARCH*/</script>
+<script type="module">/*APP*/</script>
+</body>
+</html>
