@@ -122,6 +122,26 @@ export const MANUALS = {
       `Copyright Example Corporation page ${i + 1}`,
     ]),
   },
+  'Chapter Guide.pdf': {
+    title: '',
+    pages: [
+      ['#26 Quartz Calibrator Guide', 'Rev. D'],
+      ['#16 Chapter 1: Quartz setup', 'Mount the calibrator on the bench.'],
+      ['#16 Chapter 2: Quartz alignment', 'Align the calibrator with the reference mark.'],
+    ],
+  },
+  'Contents Cover.pdf': {
+    title: 'Quartz Reference Handbook',
+    pages: [['#20 Contents', 'Introduction to the reference handbook']],
+  },
+  'Path Title.pdf': {
+    title: 'C:\\Docs\\draft.docx',
+    pages: [['Appendix data tables for the reference handbook']],
+  },
+  'Numbered Pages.pdf': {
+    title: 'Numbered Pages',
+    pages: Array.from({ length: 5 }, (_, i) => [`Gauge ${['alpha', 'bravo', 'charlie', 'delta', 'echo'][i]} procedure`, `Body line ${['one', 'two', 'three', 'four', 'five'][i]}`, `- ${i + 3} -`]),
+  },
   'Service Guide.pdf': {
     title: 'Service Guide',
     pages: Array.from({ length: 6 }, (_, i) => [

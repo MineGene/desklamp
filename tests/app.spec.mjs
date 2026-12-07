@@ -361,6 +361,23 @@ test('shows section, revision and printed page, and finds pages by section', asy
   expect(await topHit(page)).toBe('DOC-25-MA-0101.pdf p4');
 });
 
+test('detects headings, revision, titles and printed pages from varied layouts', async ({ page }) => {
+  await ready(page);
+  await search(page, 'quartz alignment');
+  await expect(page.locator('#results .top h2')).toHaveText('Quartz Calibrator Guide  Chapter Guide · Rev D');
+  await expect(page.locator('#results .top .pg')).toContainText('Chapter 2 Quartz alignment');
+  // A "Contents" heading is not a title, so the PDF's own title is used.
+  await search(page, 'introduction reference handbook');
+  await expect(page.locator('#results .top h2')).toContainText('Quartz Reference Handbook');
+  // A file path in the PDF's title is ignored in favour of the file name.
+  await search(page, 'appendix data tables');
+  await expect(page.locator('#results .top h2')).toContainText('Path Title');
+  await expect(page.locator('#results .top h2')).not.toContainText('Docs');
+  // Page numbers printed alone count when they keep a steady offset from the PDF page.
+  await search(page, 'gauge bravo procedure');
+  await expect(page.locator('#results .top .pg')).toContainText('Page 2 (printed 4)');
+});
+
 for (const scheme of ['light', 'dark']) {
   test(`has no WCAG 2.2 AA problems (${scheme})`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: scheme });
