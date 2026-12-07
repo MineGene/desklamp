@@ -174,3 +174,57 @@ function sectionAt(sections, page) {
   }
   return path.filter(Boolean).join(' › ');
 }
+
+// ---- Library profile: layout patterns with every word masked ----
+// Only generic layout words survive masking; everything else becomes a placeholder.
+const LAYOUT_WORDS = new Set(['page', 'pages', 'of', 'rev', 'revision', 'issue', 'version', 'date', 'sheet', 'chapter', 'section', 'table',
+  'figure', 'appendix', 'contents', 'confidential', 'proprietary', 'restricted', 'draft', 'uncontrolled', 'controlled', 'copy', 'printed']);
+
+/**
+ * A line with its words replaced by placeholders: [n] numbers, [CODE] mixed letters and digits,
+ * [LETTER] a single capital, [CAPS] and [Word] other words, [Words] runs of them.
+ * @param {string} s
+ */
+function maskLine(s) {
+  const out = s
+    .replace(/[\p{L}\p{N}]+(?:[-_.][\p{L}\p{N}]+)+/gu, (c) => (/\p{L}/u.test(c) && /\p{N}/u.test(c) ? '\u0001CODE\u0002' : c))
+    .replace(/[\p{L}\p{N}]+/gu, (w) => {
+      if (/^\p{N}+$/u.test(w)) return '\u0001n\u0002';
+      if (/\p{N}/u.test(w)) return '\u0001CODE\u0002';
+      if (LAYOUT_WORDS.has(w.toLowerCase())) return w.toLowerCase();
+      if (/^\p{Lu}$/u.test(w)) return '\u0001LETTER\u0002';
+      return /^\p{Lu}+$/u.test(w) ? '\u0001CAPS\u0002' : '\u0001Word\u0002';
+    })
+    .replace(/(?:\u0001(?:Word|CAPS)\u0002 ){1,}\u0001(?:Word|CAPS)\u0002/g, '\u0001Words\u0002')
+    .replace(/\p{M}/gu, '')
+    .replace(/\u0001/g, '[').replace(/\u0002/g, ']')
+    .replace(/\s+/g, ' ').trim();
+  return out.slice(0, 60);
+}
+
+/** A file name's shape only: letters A/a, digits 9, separators kept. @param {string} name */
+const maskName = (name) => name.replace(/\.pdf$/i, '').replace(/\p{Lu}/gu, 'A').replace(/\p{Ll}/gu, 'a').replace(/\p{N}/gu, '9');
+
+/**
+ * Masked patterns of the first and last lines of each page that repeat on at least 30% of pages.
+ * @param {string[]} pages @returns {{h: [string, number][], f: [string, number][]}}
+ */
+function edgePatterns(pages) {
+  /** @param {(l: string[]) => string[]} pick */
+  const top = (pick) => {
+    /** @type {Map<string, number>} */
+    const seen = new Map();
+    for (const t of pages) {
+      const lines = t.split('\n').map((l) => l.trim()).filter(Boolean);
+      for (const k of new Set(pick(lines).map(maskLine).filter(Boolean))) seen.set(k, (seen.get(k) || 0) + 1);
+    }
+    return /** @type {[string, number][]} */ ([...seen].filter(([, n]) => n >= Math.max(2, pages.length * 0.3)).sort((a, b) => b[1] - a[1]).slice(0, 4));
+  };
+  return { h: top((l) => l.slice(0, 3)), f: top((l) => l.slice(-3)) };
+}
+
+/** Where a "3 of 10" or "3/10" page number or a revision sits: 't' top, 'b' bottom, '' not found. @param {string} t @param {RegExp} re */
+function edgeOf(t, re) {
+  if (re.test(t.slice(0, 300))) return 't';
+  return re.test(t.slice(-400)) ? 'b' : '';
+}

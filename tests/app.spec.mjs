@@ -217,6 +217,24 @@ test('lists problem manuals', async ({ page }) => {
   expect(report).toMatch(/Hydraulic Pump HP-200\.pdf \| .*empty 1\/6 \[\d+\]/);
 });
 
+test('library profile has layout patterns but none of the manuals\' words', async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => { navigator.clipboard.writeText = async (/** @type {string} */ s) => { /** @type {any} */ (window).copied = s; }; });
+  await page.locator('#copy-profile').click();
+  const report = await page.evaluate(() => /** @type {any} */ (window).copied);
+  expect(report).toContain('DeskLamp library profile');
+  expect(report).toMatch(/== Type 1: \d+ manuals/);
+  expect(report).toMatch(/heading patterns[^\n]*\[/);
+  // Every word in the report must be one of the report's own fixed words, a layout word or a file-name shape.
+  const fixed = new Set(('DeskLamp library profile Words names and codes are replaced by placeholders n number CODE letters digits LETTER one capital CAPS Word ' +
+    'Types numbered size manuals pages unreadable not yet analysed reindex to include them Type file name shape bookmarks detected headings neither empty ' +
+    'mostly scanned title source metadata heading none title patterns page largest body ratio depth masked header footer having it revision found placed top ' +
+    'bottom elsewhere printed trusted repeated lines removed per d x of rev issue version date sheet chapter section table figure appendix contents ' +
+    'numbers confidential proprietary restricted draft uncontrolled controlled copy printed').toLowerCase().split(' '));
+  const stray = (report.match(/\p{L}+/gu) || []).filter((w) => !fixed.has(w.toLowerCase()) && !/^[Aa]+$/.test(w));
+  expect(stray).toEqual([]);
+});
+
 test('remembers the index after reopening, and re-reads only changed manuals', async ({ page }) => {
   const folder = join(dir, 'Changing');
   writeManuals(folder);
