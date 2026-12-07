@@ -1,0 +1,37 @@
+name: Label
+
+# Tags each pull request so release notes group themselves (see .github/release.yml).
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  pull-requests: write
+  contents: read
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Apply label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+          ACTOR: ${{ github.event.pull_request.user.login }}
+          HAS_LABELS: ${{ join(github.event.pull_request.labels.*.name, '') != '' }}
+        run: |
+          if [ "$HAS_LABELS" = "true" ]; then exit 0; fi
+          files=$(gh api --paginate "repos/$GH_REPO/pulls/$PR/files" --jq '.[].filename')
+          if [ "$ACTOR" = "dependabot[bot]" ]; then
+            label=dependencies
+          elif ! echo "$files" | grep -qvE '^(\.github/|tests/|package(-lock)?\.json$|tsconfig\.json$|playwright\.config\.mjs$|build\.mjs$|\.gitignore$)'; then
+            label=maintenance
+          elif echo "$TITLE" | grep -qiE '^(fix|hide|stop|correct|repair|prevent)\b'; then
+            label=bug
+          else
+            label=enhancement
+          fi
+          gh api -X POST "repos/$GH_REPO/issues/$PR/labels" -f "labels[]=$label"
