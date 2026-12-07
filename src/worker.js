@@ -64,10 +64,10 @@ const handlers = {
     const format = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('format'));
     changelog = (await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('changelog'))) || [];
     if (json && format === FORMAT) {
-      try { ms = Index.loadJSON(json, OPTIONS); return { pages: ms.documentCount, settings }; } catch { /* rebuild below */ }
+      try { ms = Index.loadJSON(json, OPTIONS); return { pages: ms.documentCount, settings, format: FORMAT }; } catch { /* rebuild below */ }
     }
     await handlers.reset();
-    return { pages: 0, settings };
+    return { pages: 0, settings, format: FORMAT };
   },
 
   /** @param {{manual: any, pages: string[], log?: boolean}} a log: note the change in the changelog */

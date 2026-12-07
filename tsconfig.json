@@ -10,5 +10,5 @@
     "types": [],
     "skipLibCheck": true
   },
-  "files": ["src/search.js", "src/worker.js", "src/app.js"]
+  "files": ["src/search.js", "src/debug.js", "src/worker.js", "src/app.js"]
 }
