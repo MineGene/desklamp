@@ -8,7 +8,7 @@ export {};
  *   error?: string, diag?: Diag, rev?: string, sections?: any[][], detected?: boolean, printed?: string[]}} Manual
  */
 /**
- * @typedef {{empty: number[], err?: string, ts: string, sz: number[], pr: number[], bm: number, hd: number, rv: number,
+ * @typedef {{empty: number[], err?: string, ts: string, sz: number[], pr: number[], bm: number, hd: number, rv: number, jk?: number, tr?: number, pi?: number,
  *   edge?: {h: [string, number][], f: [string, number][]}, rm?: number, pp?: string, rl?: string}} Diag
  * What was found while reading: edge/rm/pp/rl feed the library profile (masked patterns only, no text).
  */
@@ -303,7 +303,7 @@ async function readOne(e, w, g) {
   /** @type {string[]} */
   const pages = [];
   /** @type {Diag} */
-  const diag = m.diag = { empty: [], ts: 'none', sz: [0, 0], pr: [0, 0], bm: 0, hd: 0, rv: 0 };
+  const diag = m.diag = { empty: [], ts: 'file name', sz: [0, 0], pr: [0, 0], bm: 0, hd: 0, rv: 0 };
   /** @type {string[]} Page numbers printed alone ("7", "Page 7", "- 7 -"), per page. */
   const bare = [];
   let task = null;
@@ -311,7 +311,9 @@ async function readOne(e, w, g) {
     task = pdfjs.getDocument({ data: await (await e.file()).arrayBuffer(), worker: w, ...DOC_OPTS });
     const doc = await task.promise;
     const info = /** @type {any} */ (await doc.getMetadata().catch(() => null))?.info;
-    m.sections = await sectionsOf(doc);
+    const [marks, dropped] = await sectionsOf(doc);
+    m.sections = marks;
+    diag.jk = dropped;
     m.detected = !m.sections.length;
     diag.bm = m.sections.length;
     m.printed = [];
@@ -320,11 +322,13 @@ async function readOne(e, w, g) {
       const tc = await page.getTextContent();
       const t = pageText(tc.items);
       if (p === 1) {
-        m.title = titleOf(tc.items, info?.Title);
+        const raw = titleOf(tc.items, info?.Title);
+        m.title = cleanTitle(raw);
+        if (m.title !== raw) diag.tr = 1;
         const hs = /** @type {any[]} */ (tc.items).filter((i) => i.str?.trim()).map((i) => Math.round(Math.hypot(i.transform[2], i.transform[3]))).sort((a, b) => a - b);
         diag.sz = [hs[Math.floor(hs.length / 10)] || 0, hs[hs.length - 1] || 0];
         const meta = typeof info?.Title === 'string' ? info.Title.trim().slice(0, 120) : '';
-        diag.ts = !m.title ? 'none' : m.title === meta ? 'metadata' : 'heading';
+        diag.ts = !m.title ? 'file name' : m.title === meta ? 'metadata' : 'heading';
       }
       if (p <= 2 && !m.rev) {
         m.rev = revisionOf(t, e.name);
@@ -333,10 +337,14 @@ async function readOne(e, w, g) {
       if (!diag.pp && /\b\d{1,4}\s*(?:of|\/)\s*\d{1,4}\b/i.test(t) && printedPage(t, doc.numPages)) diag.pp = edgeOf(t, /\b\d{1,4}\s*(?:of|\/)\s*\d{1,4}\b/i) || 'x';
       const of = printedPage(t, doc.numPages);
       m.printed.push(of);
-      const alone = of ? '' : bareNumber(t);
+      const alone = of ? '' : bareNumber(t) || edgeCount(t);
       bare.push(alone);
       if (alone && !diag.pp) diag.pp = edgeOf(t, BARE_PAGE) || 'x';
-      if (m.detected && m.sections.length < 500) for (const [depth, title] of headingsOf(tc.items)) m.sections.push([p, depth, title]);
+      if (m.detected && m.sections.length < 500) {
+        const [found, junk] = headingsOf(tc.items);
+        diag.jk = (diag.jk || 0) + junk;
+        for (const [depth, title] of found) m.sections.push([p, depth, title]);
+      }
       page.cleanup();
       if (t.trim().length < 20) { m.empty++; if (diag.empty.length < 40) diag.empty.push(p); }
       pages.push(t);
@@ -360,14 +368,21 @@ async function readOne(e, w, g) {
     m.printed = (m.printed || []).map((x) => (x.endsWith(` of ${total}`) ? x : ''));
     diag.pr[1] = 1;
   } else {
-    // Numbers printed alone are trusted when most of them keep one steady offset from the PDF page
-    // (cover and front matter may be unnumbered, so the offset is the most common one, not zero).
-    const offsets = bare.map((x, i) => (x ? Number(x) - (i + 1) : NaN)).filter((o) => !Number.isNaN(o));
-    const best = offsets.sort((a, b) => offsets.filter((o) => o === b).length - offsets.filter((o) => o === a).length)[0];
-    const fits = bare.map((x, i) => (x && Number(x) - (i + 1) === best ? x : ''));
-    if (best !== undefined && fits.filter(Boolean).length >= Math.max(3, m.pages / 2)) {
+    // Numbers printed alone are trusted when they keep a steady offset from the PDF page: the most
+    // common offset across the manual, or the offset of a neighbouring page (numbering may restart
+    // per chapter, and cover and front matter may be unnumbered).
+    const offsets = bare.map((x, i) => (x ? Number(x) - (i + 1) : NaN));
+    const found = offsets.filter((o) => !Number.isNaN(o));
+    const best = found.sort((a, b) => found.filter((o) => o === b).length - found.filter((o) => o === a).length)[0];
+    const near = (/** @type {number} */ i) => {
+      for (let d = 1; d <= 3; d++) if (offsets[i - d] === offsets[i] || offsets[i + d] === offsets[i]) return true;
+      return false;
+    };
+    const fits = bare.map((x, i) => (x && (offsets[i] === best || near(i)) ? x : ''));
+    if (fits.filter(Boolean).length >= Math.max(3, m.pages / 3)) {
       m.printed = fits;
       diag.pr[1] = 1;
+      diag.pi = 1;
     } else delete m.printed;
   }
   const kept = stripRepeats(pages);
@@ -397,18 +412,29 @@ function titleOf(items, meta) {
   return m.length > 3 && !/^(microsoft|untitled)|\.(docx?|pdf|xlsx?)$/i.test(m) && !NOT_TITLE.test(m) && !PATHLIKE.test(m) ? m.slice(0, 120) : '';
 }
 
+/** A revision or date field that the cover form puts on the same line as the title. */
+const TITLE_FIELDS = /\s+(?:[-\u2013\u2014:|,]\s*)?(?:revision|rev\.?|issue|edition|date\s+of\s+(?:issue|revision)|revision\s+date|effective\s+date)\b.*$/i;
+
+/** A title without trailing revision/date fields; '' when nothing meaningful is left. @param {string} t */
+function cleanTitle(t) {
+  const c = t.replace(TITLE_FIELDS, '').replace(/[\s\-\u2013\u2014:|,]+$/, '').trim();
+  return /\p{L}{2}/u.test(c) && c.length > 3 ? c : '';
+}
+
 /** Words that head a page but do not name the manual. */
 const NOT_TITLE = /^(?:(?:table\s+of\s+)?contents?|index|list\s+of\s+(?:figures|tables|effective\s+pages)|record\s+of\s+revisions?|revision\s+(?:history|record)|page\s+\d+)\s*$/i;
 /** A file path left in the PDF's title by the program that made it. */
 const PATHLIKE = /^(?:[A-Za-z]:[\\/]|\\\\|\/|~\/)|[\\/][^\\/]+\.\w{2,5}$/;
 
 /**
- * The manual's bookmarks as [page, depth, title], in page order (up to 500).
- * @param {any} doc
+ * The manual's bookmarks as [page, depth, title], in page order (up to 500), and how many
+ * were dropped because they are not headings (a bare number, a bracketed label like "[NOTE]").
+ * @param {any} doc @returns {Promise<[any[][], number]>}
  */
 async function sectionsOf(doc) {
   /** @type {any[][]} */
   const out = [];
+  let dropped = 0;
   /** @param {any[]} items @param {number} depth */
   const walk = async (items, depth) => {
     for (const it of items || []) {
@@ -417,19 +443,34 @@ async function sectionsOf(doc) {
         const dest = typeof it.dest === 'string' ? await doc.getDestination(it.dest) : it.dest;
         const ref = Array.isArray(dest) ? dest[0] : null;
         const page = ref === null ? 0 : typeof ref === 'number' ? ref + 1 : (await doc.getPageIndex(ref)) + 1;
-        if (page && it.title?.trim()) out.push([page, depth, it.title.trim().replace(/\s+/g, ' ')]);
+        const title = String(it.title || '').trim().replace(/\s+/g, ' ');
+        if (page && title) { if (junkHeading(title)) dropped++; else out.push([page, depth, title]); }
       } catch { /* bookmark without a usable page */ }
       if (depth < 3) await walk(it.items, depth + 1);
     }
   };
   await walk(await doc.getOutline().catch(() => null), 0);
-  return out.sort((a, b) => a[0] - b[0]);
+  return [out.sort((a, b) => a[0] - b[0]), dropped];
+}
+
+/** A "heading" that is only a number or a bracketed label such as "[NOTE]". @param {string} t */
+const junkHeading = (t) => /^[\d\s.()\-\u2013]*$/.test(t) || /^[[(][^\])]{1,30}[\])]:?$/.test(t) || !/\p{L}/u.test(t);
+
+/** A page number or fraction at the very end of one of the first or last two lines ("CODE B 1/5", "Page 3 of 9"). @param {string} text */
+function edgeCount(text) {
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  for (const l of [...lines.slice(-2).reverse(), ...lines.slice(0, 2)]) {
+    const m = l.match(/(?:\bpage\s*)?\b(\d{1,4})\s*(?:of|\/)\s*(\d{1,4})$/i);
+    if (m && Number(m[1]) >= 1 && Number(m[1]) <= Number(m[2])) return String(Number(m[1]));
+  }
+  return '';
 }
 
 /**
  * Numbered headings on a page ("3.4 Removal") set larger than its body text, as [depth, title].
- * Used for manuals without bookmarks.
- * @param {any[]} items
+ * Used for manuals without bookmarks. A number set alone on its line ("3.") is joined with the
+ * heading text on the next line; other numbers and bracketed labels are left out, and counted.
+ * @param {any[]} items @returns {[[number, string][], number]}
  */
 function headingsOf(items) {
   /** @type {Map<number, {h: number, t: string}>} */
@@ -449,12 +490,16 @@ function headingsOf(items) {
   const body = [...chars].sort((a, b) => b[1] - a[1])[0]?.[0] || 0;
   /** @type {[number, string][]} */
   const out = [];
-  for (const l of lines.values()) {
-    if (l.h < body * 1.15) continue;
-    const h = headingLine(l.t);
+  let junk = 0;
+  const rows = [...lines].sort((a, b) => b[0] - a[0]).map((r) => r[1]).filter((l) => l.h >= body * 1.15);
+  for (let i = 0; i < rows.length; i++) {
+    let text = rows[i].t;
+    if (/^\d{1,2}(?:\.\d{1,2}){0,3}\.?$/.test(text) && rows[i + 1]) text += ` ${rows[++i].t}`;
+    const h = headingLine(text);
     if (h) out.push(h);
+    else if (junkHeading(text)) junk++;
   }
-  return out;
+  return [out, junk];
 }
 
 /**
@@ -979,7 +1024,7 @@ function showStatus() {
   $('problems').querySelector('summary').textContent = `Problems (${probs.length})`;
   $('problems').querySelector('ul').replaceChildren(...probs.map((m) => {
     const li = document.createElement('li');
-    li.textContent = `${m.path}: ${m.error || `${m.empty} of ${m.pages} pages have no text`}`;
+    li.textContent = `${m.path}: ${m.error || problemNote(m)}`;
     return li;
   }));
 }
@@ -1034,6 +1079,17 @@ const MAX_PROBLEMS = 12;
 const MAX_EMPTY_PAGES = 8;
 
 /** The manuals with a problem (unreadable, or with pages that have no text), by name. */
+/**
+ * What to tell the person about a manual with empty pages. A manual with (almost) no text is
+ * a scan: it cannot be searched without text recognition, so it is called out as such.
+ * @param {Manual} m
+ */
+function problemNote(m) {
+  if (m.pages && m.empty >= m.pages * 0.9) return 'no searchable text (scanned images); search cannot find anything in it';
+  if (m.pages && m.empty >= m.pages * 0.5) return `${m.empty} of ${m.pages} pages have no searchable text (mostly scanned)`;
+  return `${m.empty} of ${m.pages} pages have no text`;
+}
+
 function problemManuals() {
   return [...manuals.values()].filter((m) => m.error || m.empty).sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -1048,10 +1104,11 @@ function problemLines() {
   const detail = (/** @type {Manual} */ m) => {
     const d = m.diag;
     const pages = d ? d.empty.slice(0, MAX_EMPTY_PAGES) : [];
-    const empty = m.empty ? `empty ${m.empty}/${m.pages}${d ? ` [${pages.join(',')}${m.empty > pages.length ? ',…' : ''}]` : ''}` : '';
+    const scan = m.pages && m.empty >= m.pages * 0.5 ? (m.empty >= m.pages * 0.9 ? 'no searchable text | ' : 'mostly scanned | ') : '';
+    const empty = m.empty ? `${scan}empty ${m.empty}/${m.pages}${d ? ` [${pages.join(',')}${m.empty > pages.length ? ',…' : ''}]` : ''}` : '';
     return [
       m.error ? `ERROR ${m.error}${d?.err ? ` (${maskMessage(d.err)})` : ''}` : '', empty,
-      d ? `bm ${d.bm} hd ${d.hd} title ${d.ts} size ${d.sz.join('/')} printed ${d.pr[0]}${d.pr[1] ? ' trusted' : ''} rev ${d.rv ? 'yes' : 'no'}` : 'no details (reindex to add)',
+      d ? `bm ${d.bm} hd ${d.hd} title ${d.ts}${d.tr ? ' (revision text removed)' : ''} size ${d.sz.join('/')} printed ${d.pr[0]}${d.pr[1] ? ' trusted' : ''} rev ${d.rv ? 'yes' : 'no'}` : 'no details (reindex to add)',
     ].filter(Boolean).join(' | ');
   };
   for (const m of problemManuals()) {
@@ -1067,13 +1124,28 @@ function problemLines() {
   return lines;
 }
 
+/** What was fixed or worked around while reading, as counts (no names). */
+function correctionLines() {
+  const all = [...manuals.values()].filter((m) => !m.error && m.diag);
+  const count = (/** @type {(m: Manual) => boolean} */ f) => all.filter(f).length;
+  const scans = count((m) => m.pages > 0 && m.empty >= m.pages * 0.9);
+  return [
+    ['titles replaced by the file name (no usable title found)', count((m) => m.diag?.ts === 'file name')],
+    ['titles with revision or date text removed', count((m) => !!m.diag?.tr)],
+    ['manuals where non-heading bookmarks or lines (bare numbers, bracketed labels) were dropped', count((m) => !!m.diag?.jk)],
+    ['manuals whose printed page numbers were inferred from a steady offset', count((m) => !!m.diag?.pi)],
+    ['manuals with printed page numbers not trusted (PDF page shown only)', count((m) => !m.diag?.pr[1])],
+    ['manuals with no searchable text (scanned, flagged in the list)', scans],
+  ].filter(([, n]) => n).map(([k, n]) => `${k}: ${n}`);
+}
+
 /** Counts of how the library was read, for the summary. */
 function libraryCounts() {
   const all = [...manuals.values()];
   const count = (/** @type {(m: Manual) => boolean} */ f) => all.filter(f).length;
   const unanalysed = count((m) => !m.diag);
   return `bookmarks ${count((m) => !!m.diag?.bm)}, detected headings ${count((m) => !!m.diag?.hd)}, neither ${count((m) => !!m.diag && !m.diag.bm && !m.diag.hd)}; ` +
-    `titles from heading ${count((m) => m.diag?.ts === 'heading')}, metadata ${count((m) => m.diag?.ts === 'metadata')}, none ${count((m) => m.diag?.ts === 'none')}; ` +
+    `titles from heading ${count((m) => m.diag?.ts === 'heading')}, metadata ${count((m) => m.diag?.ts === 'metadata')}, file name ${count((m) => m.diag?.ts === 'file name')}; ` +
     `trusted page numbers ${count((m) => !!m.diag?.pr[1])}, revision found ${count((m) => !!m.diag?.rv)}` +
     (unanalysed ? `; ${unanalysed} not yet analysed (reindex)` : '');
 }
@@ -1195,6 +1267,7 @@ async function supportReport() {
     ...section('Timings', timingLines().filter((l) => l !== 'none yet')),
     ...section(`Errors and warnings (${consoleLog.length}, newest last)`, consoleLog.length ? consoleLines() : []),
     ...section('Recent actions', trailLines().filter((l) => l !== 'none').slice(-RECENT_ACTIONS)),
+    ...section('Corrected automatically', correctionLines()),
     ...section(`Problems (${problemManuals().length})`, probs),
     ...section('Library profile', profileLines()),
   ].join('\n');
