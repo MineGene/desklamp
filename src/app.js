@@ -163,14 +163,25 @@ async function pushIndex() {
  */
 /** @type {Set<Folder>} */ const declined = new Set();
 async function askNext() {
+  // Ask for every folder still waiting together, so one click covers both.
+  const waiting = [];
   for (const [d, mode] of /** @type {[Folder|null, 'read'|'readwrite'][]} */ ([[dataDir, 'readwrite'], [folder, 'read']])) {
-    if (!d || declined.has(d) || (await granted(d, mode))) continue;
-    if ((await d.requestPermission({ mode })) !== 'granted') declined.add(d);
+    if (d && !declined.has(d) && !(await granted(d, mode))) waiting.push(d.requestPermission({ mode }).then((r) => [d, r]));
+  }
+  for (const [d, r] of /** @type {[Folder, string][]} */ (await Promise.all(waiting))) {
+    if (r !== 'granted') declined.add(d);
     else if (d === dataDir) await pullIndex();
     else connect();
-    break;
   }
   await showAccess();
+}
+
+/** A folder inside `dir` whose name matches, if there is one. @param {Folder} dir @param {RegExp} re @returns {Promise<Folder|null>} */
+async function findSub(dir, re) {
+  try {
+    for await (const [name, h] of /** @type {any} */ (dir).entries()) if (h.kind === 'directory' && re.test(name)) return h;
+  } catch { /* no access yet */ }
+  return null;
 }
 
 /** Shows the Allow button while a folder still needs permission. */
@@ -194,16 +205,20 @@ async function useFolder(h) {
   folder = h;
   await keep('folder', h);
   $('setup').hidden = true;
+  if (!dataDir) { const d = await findSub(h, /desk\s*lamp/i); if (d) await useDataFolder(d); }
   await connect();
 }
 
 /** @param {Folder} h */
 async function useDataFolder(h) {
+  // Picked the folder that holds the DeskLamp folder: step into it.
+  if (!h.name.match(/desk\s*lamp/i)) { const d = await findSub(h, /desk\s*lamp/i); if (d) h = d; }
   dataDir = h;
   const loading = pullIndex(true);
   $('data-done').hidden = false;
   await keep('dataDir', h);
   await loading;
+  if (!folder) { const m = await findSub(h, /manuals/i); if (m) await useFolder(m); }
 }
 
 /** Brings the index up to date with the folder: read new or changed manuals, drop deleted ones. @param {Entry[]} entries */
@@ -824,7 +839,7 @@ $('q').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
   }
 });
 $('pick').onclick = $('change').onclick = async () => {
-  try { await useFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'manuals', mode: 'read' })); } catch { /* cancelled */ }
+  try { await useFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'manuals', mode: 'read', startIn: folder || dataDir || 'documents' })); } catch { /* cancelled */ }
 };
 for (const id of ['pick-old', 'recheck']) {
   $(id).onchange = () => {
@@ -834,7 +849,7 @@ for (const id of ['pick-old', 'recheck']) {
   };
 }
 $('pick-data').onclick = $('data').onclick = async () => {
-  try { await useDataFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'desklamp', mode: 'readwrite' })); } catch { /* cancelled */ }
+  try { await useDataFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'desklamp', mode: 'readwrite', startIn: dataDir || folder || 'documents' })); } catch { /* cancelled */ }
 };
 $('reconnect').onclick = askNext;
 $('reindex').onclick = async () => {
