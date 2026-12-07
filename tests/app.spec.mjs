@@ -129,6 +129,16 @@ test('every test search finds the expected page first', async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test('running headers and footers are not indexed, but real content is', async ({ page }) => {
+  await ready(page);
+  for (const q of ['uncontrolled when printed', 'property of example corporation']) {
+    await search(page, q);
+    expect(await topHit(page), q).not.toContain('Pump Servicing');
+  }
+  await search(page, 'manifold bolts');
+  expect(await topHit(page)).toBe('Pump Servicing.pdf p3');
+});
+
 test('every keyboard character can be typed without errors', async ({ page }) => {
   const errors = await ready(page);
   const chars = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('');
@@ -198,6 +208,13 @@ test('lists problem manuals', async ({ page }) => {
   await ready(page);
   await expect(page.locator('#problems summary')).toHaveText('Problems (2)');
   await expect(page.locator('#problems li')).toHaveText(['broken.pdf: could not be read', 'Hydraulic Pump HP-200.pdf: 1 of 6 pages have no text']);
+  await page.locator('#problems summary').click();
+  await page.evaluate(() => { navigator.clipboard.writeText = async (/** @type {string} */ s) => { /** @type {any} */ (window).copied = s; }; });
+  await page.locator('#copy-problems').click();
+  const report = await page.evaluate(() => /** @type {any} */ (window).copied);
+  expect(report).toContain('DeskLamp problems report');
+  expect(report).toMatch(/broken\.pdf \| .*ERROR could not be read/);
+  expect(report).toMatch(/Hydraulic Pump HP-200\.pdf \| .*empty 1\/6 \[\d+\]/);
 });
 
 test('remembers the index after reopening, and re-reads only changed manuals', async ({ page }) => {

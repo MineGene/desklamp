@@ -114,6 +114,14 @@ export const MANUALS = {
     title: '',
     pages: [['# Daily Cleaning Check Form', 'Cleaning start time and finish time', 'DOC-07-FO-0004 A 1/1']],
   },
+  'Pump Servicing.pdf': {
+    title: 'Pump Servicing',
+    pages: Array.from({ length: 6 }, (_, i) => [
+      'Uncontrolled when printed', 'Property of Example Corporation',
+      i ? `Servicing step ${i}: ${['', 'drain the tank', 'tighten the manifold bolts', 'fit the new gasket', 'refill the tank', 'run the pump'][i]}.` : 'Pump Servicing',
+      `Copyright Example Corporation page ${i + 1}`,
+    ]),
+  },
   'broken.pdf': 'this is not a PDF',
 };
 

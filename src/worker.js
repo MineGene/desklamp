@@ -14,7 +14,7 @@ const OPTIONS = {
   searchOptions: { tokenize: (/** @type {string} */ s) => [s], processTerm: (/** @type {string} */ t) => t },
 };
 // Bump when a release changes how text is indexed; older saved indexes are then rebuilt.
-const FORMAT = 2;
+const FORMAT = 3;
 let ms = new Index(OPTIONS);
 let dirty = false;
 /**
