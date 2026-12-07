@@ -38,7 +38,7 @@
 <footer>
   <span id="count" role="status" aria-live="polite"></span>
   <span id="progress"></span>
-  <details id="problems" hidden><summary></summary><div><button id="copy-problems">Copy problems report</button><ul></ul></div></details>
+  <details id="problems" hidden><summary></summary><div><ul></ul></div></details>
   <span class="grow"></span>
   <button id="reconnect" hidden>Allow folder access</button>
   <label id="recheck-wrap" hidden>Check folder <input id="recheck" type="file" webkitdirectory></label>
@@ -47,7 +47,7 @@
   <button id="change">Manuals folder</button>
   <button id="reindex">Reindex</button>
   <span id="version" title="Version and build date">/*VERSION*/</span>
-  <button id="copy-profile" hidden title="Copies how your manuals are laid out, with every word replaced by a placeholder, so it is safe to paste into a chat">Copy library profile</button>
+  <button id="copy-support" title="Copies a report for troubleshooting: browser, timings, recent errors, problem manuals and how the library is laid out. Words, names and search terms are replaced by placeholders, so it is safe to paste into a chat.">Copy support report</button>
 </footer>
 <dialog id="edit" aria-labelledby="edit-h">
   <form method="dialog">
@@ -72,6 +72,7 @@
 <script type="x-lib" id="lib-pdf-worker">/*PDFJS_WORKER*/</script>
 <script type="x-lib" id="lib-index-worker">/*INDEX_WORKER*/</script>
 <script>/*SEARCH*/</script>
+<script>/*DEBUG*/</script>
 <script type="module">/*APP*/</script>
 </body>
 </html>

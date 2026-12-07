@@ -208,31 +208,50 @@ test('lists problem manuals', async ({ page }) => {
   await ready(page);
   await expect(page.locator('#problems summary')).toHaveText('Problems (2)');
   await expect(page.locator('#problems li')).toHaveText(['broken.pdf: could not be read', 'Hydraulic Pump HP-200.pdf: 1 of 6 pages have no text']);
-  await page.locator('#problems summary').click();
-  await page.evaluate(() => { navigator.clipboard.writeText = async (/** @type {string} */ s) => { /** @type {any} */ (window).copied = s; }; });
-  await page.locator('#copy-problems').click();
-  const report = await page.evaluate(() => /** @type {any} */ (window).copied);
-  expect(report).toContain('DeskLamp problems report');
-  expect(report).toMatch(/broken\.pdf \| .*ERROR could not be read/);
-  expect(report).toMatch(/Hydraulic Pump HP-200\.pdf \| .*empty 1\/6 \[\d+\]/);
 });
 
-test('library profile has layout patterns but none of the manuals\' words', async ({ page }) => {
-  await ready(page);
+/** Clicks "Copy support report" and returns what was copied. @param {import('@playwright/test').Page} page */
+async function supportReport(page) {
   await page.evaluate(() => { navigator.clipboard.writeText = async (/** @type {string} */ s) => { /** @type {any} */ (window).copied = s; }; });
-  await page.locator('#copy-profile').click();
-  const report = await page.evaluate(() => /** @type {any} */ (window).copied);
-  expect(report).toContain('DeskLamp library profile');
+  await page.locator('#copy-support').click();
+  await expect(page.locator('#copy-support')).toHaveText('Copied');
+  return page.evaluate(() => /** @type {any} */ (window).copied);
+}
+
+test('support report has debug info, state, problems and the library profile, without any manual words', async ({ page }) => {
+  await ready(page);
+  await search(page, 'hydraulic');
+  const report = await supportReport(page);
+  for (const heading of ['Debug info', 'State', 'Timings', 'Recent errors and warnings', 'Recent actions', 'Problems', 'Library profile']) {
+    expect(report).toContain(`== ${heading}`);
+  }
+  expect(report).toMatch(/browser: .*Chromium/);
+  expect(report).toMatch(/devicePixelRatio/);
+  expect(report).toMatch(/theme (light|dark)/);
+  expect(report).toMatch(/index format \d+/);
+  expect(report).toMatch(/manuals \d+, pages \d+/);
+  expect(report).toMatch(/startup until ready: 1x/);
+  expect(report).toMatch(/search, \d+ matching pages/);
+  expect(report).toMatch(/ERROR could not be read/);
+  expect(report).toMatch(/empty 1\/6 \[\d+\]/);
   expect(report).toMatch(/== Type 1: \d+ manuals/);
-  expect(report).toMatch(/heading patterns[^\n]*\[/);
-  // Every word in the report must be one of the report's own fixed words, a layout word or a file-name shape.
-  const fixed = new Set(('DeskLamp library profile Words names and codes are replaced by placeholders n number CODE letters digits LETTER one capital CAPS Word ' +
-    'Types numbered size manuals pages unreadable not yet analysed reindex to include them Type file name shape bookmarks detected headings neither empty ' +
-    'mostly scanned title source metadata heading none title patterns page largest body ratio depth masked header footer having it revision found placed top ' +
-    'bottom elsewhere printed trusted repeated lines removed per d x of rev issue version date sheet chapter section table figure appendix contents ' +
-    'numbers confidential proprietary restricted draft uncontrolled controlled copy printed').toLowerCase().split(' '));
-  const stray = (report.match(/\p{L}+/gu) || []).filter((w) => !fixed.has(w.toLowerCase()) && !/^[Aa]+$/.test(w));
-  expect(stray).toEqual([]);
+  expect(report).not.toContain('search, hydraulic');
+  // Neither the file names, the search word nor any manual text may appear.
+  expect(report).not.toMatch(/broken\.pdf|hydraulic|pump|HP-200/i);
+});
+
+test('support report keeps error types but masks error words', async ({ page }) => {
+  await ready(page);
+  await page.evaluate(() => {
+    console.error(new TypeError('Cannot read secret-search-term of Hydraulic-Pump.pdf'));
+    console.warn('Warning: could not open "Pump Manual HP-200.pdf" for term pressure');
+    setTimeout(() => { throw new RangeError('Boom pumpword'); }, 0);
+  });
+  await page.waitForTimeout(100);
+  const report = await supportReport(page);
+  expect(report).toMatch(/error: TypeError \[Words\]/);
+  expect(report).toMatch(/uncaught: RangeError \[Words\]/);
+  expect(report).not.toMatch(/secret|pump|pressure|HP-200/i);
 });
 
 test('remembers the index after reopening, and re-reads only changed manuals', async ({ page }) => {

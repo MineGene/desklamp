@@ -183,9 +183,9 @@ const LAYOUT_WORDS = new Set(['page', 'pages', 'of', 'rev', 'revision', 'issue',
 /**
  * A line with its words replaced by placeholders: [n] numbers, [CODE] mixed letters and digits,
  * [LETTER] a single capital, [CAPS] and [Word] other words, [Words] runs of them.
- * @param {string} s
+ * @param {string} s @param {number} [max] longest result
  */
-function maskLine(s) {
+function maskLine(s, max = 60) {
   const out = s
     .replace(/[\p{L}\p{N}]+(?:[-_.][\p{L}\p{N}]+)+/gu, (c) => (/\p{L}/u.test(c) && /\p{N}/u.test(c) ? '\u0001CODE\u0002' : c))
     .replace(/[\p{L}\p{N}]+/gu, (w) => {
@@ -199,7 +199,7 @@ function maskLine(s) {
     .replace(/\p{M}/gu, '')
     .replace(/\u0001/g, '[').replace(/\u0002/g, ']')
     .replace(/\s+/g, ' ').trim();
-  return out.slice(0, 60);
+  return out.slice(0, max);
 }
 
 /** A file name's shape only: letters A/a, digits 9, separators kept. @param {string} name */
@@ -216,7 +216,7 @@ function edgePatterns(pages) {
     const seen = new Map();
     for (const t of pages) {
       const lines = t.split('\n').map((l) => l.trim()).filter(Boolean);
-      for (const k of new Set(pick(lines).map(maskLine).filter(Boolean))) seen.set(k, (seen.get(k) || 0) + 1);
+      for (const k of new Set(pick(lines).map((l) => maskLine(l)).filter(Boolean))) seen.set(k, (seen.get(k) || 0) + 1);
     }
     return /** @type {[string, number][]} */ ([...seen].filter(([, n]) => n >= Math.max(2, pages.length * 0.3)).sort((a, b) => b[1] - a[1]).slice(0, 4));
   };

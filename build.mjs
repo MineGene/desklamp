@@ -32,6 +32,7 @@ const parts = {
   PDFJS_WORKER: pdfWorker,
   INDEX_WORKER: `${miniSearch}\n${read('src/search.js')}\n${read('src/worker.js')}`,
   SEARCH: read('src/search.js'),
+  DEBUG: read('src/debug.js'),
   APP: read('src/app.js'),
 };
 let html = read('src/index.html');

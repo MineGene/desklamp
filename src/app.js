@@ -27,6 +27,7 @@ const DOC_OPTS = { isEvalSupported: false, enableXfa: false, stopAtErrors: false
 const db = openDb();
 const pageOf = (/** @type {number} */ id) => id % PAGE_ID;
 const manualOf = (/** @type {number} */ id) => Math.floor(id / PAGE_ID);
+let indexFormat = 0; // version of the saved index layout
 /**
  * Your corrections (by file path) and plain names for document types, shared with other PCs.
  * @type {{fixes: Record<string, {title?: string, rev?: string, type?: string}>, typeNames: Record<string, string>}}
@@ -49,9 +50,11 @@ const pending = new Map();
 indexer.onmessage = ({ data }) => {
   const p = pending.get(data.id);
   pending.delete(data.id);
+  if (data.error) noteConsole('worker', data.error);
   if (data.error) p?.reject(new Error(data.error));
   else p?.resolve(data.result);
 };
+indexer.onerror = (e) => noteConsole('worker', e.message);
 /** @param {string} type @param {object} [args] @returns {Promise<any>} */
 const call = (type, args = {}) => new Promise((resolve, reject) => {
   const id = ++callNo;
@@ -175,6 +178,7 @@ async function askNext() {
     if (d && !declined.has(d) && !(await granted(d, mode))) waiting.push(d.requestPermission({ mode }).then((r) => [d, r]));
   }
   for (const [d, r] of /** @type {[Folder, string][]} */ (await Promise.all(waiting))) {
+    trail(`${d === dataDir ? 'DeskLamp' : 'manuals'} folder access ${r}`);
     if (r !== 'granted') declined.add(d);
     else if (d === dataDir) await pullIndex();
     else connect();
@@ -207,6 +211,7 @@ const keep = (k, h) => kvPut(k, h);
 
 /** @param {Folder} h */
 async function useFolder(h) {
+  trail('manuals folder chosen');
   if (folder && !(await folder.isSameEntry(h))) await resetAll();
   folder = h;
   await keep('folder', h);
@@ -217,6 +222,7 @@ async function useFolder(h) {
 
 /** @param {Folder} h */
 async function useDataFolder(h) {
+  trail('DeskLamp folder chosen');
   // Picked the folder that holds the DeskLamp folder: step into it.
   if (!h.name.match(/desk\s*lamp/i)) { const d = await findSub(h, /desk\s*lamp/i); if (d) h = d; }
   dataDir = h;
@@ -237,6 +243,7 @@ async function sync(entries) {
   files = new Map(entries.map((e) => [e.path, e]));
   schedulePreview();
   let changed = false;
+  trail(`checking ${entries.length} files in the manuals folder`);
   tracking = manuals.size > 0; // the first full read is not a "change"
   for (const m of [...manuals.values()]) {
     if (!files.has(m.path)) {
@@ -280,6 +287,8 @@ async function readAll(todo, g) {
     w.destroy();
   }));
   if (g !== gen) return;
+  timed(`read ${todo.length} manuals`, performance.now() - st.start);
+  trail(`finished reading ${todo.length} manuals`);
   reading = null;
   await call('save');
   showStatus();
@@ -501,7 +510,9 @@ async function runSearch(keepId = 0) {
   do {
     again = false;
     const q = $('q').value;
+    const t0 = performance.now();
     const r = q.trim() ? await call('search', { q }) : null;
+    if (r) { timed('search', performance.now() - t0); trail(`search, ${r.total} matching pages`); }
     if (again) continue;
     const keep = keepId && r?.hits.findIndex((/** @type {Hit} */ h) => h.id === keepId);
     res = r;
@@ -705,6 +716,7 @@ function select(i, quiet = false) {
 async function openHit(h) {
   const m = byId.get(manualOf(h.id));
   if (!m) return;
+  trail('open result in a new tab');
   const f = await fileOf(m);
   if (!f) return;
   const url = URL.createObjectURL(f);
@@ -715,6 +727,7 @@ async function openHit(h) {
 
 /** Lets you correct a manual's name, revision and type; empty fields go back to automatic. @param {Hit} h */
 function rename(h) {
+  trail('edit details');
   const m = byId.get(manualOf(h.id));
   if (!m) return;
   const d = $('edit');
@@ -804,9 +817,11 @@ async function preview() {
     const buf = document.createElement('canvas');
     buf.width = Math.floor(vp.width * dpr);
     buf.height = Math.floor(vp.height * dpr);
+    const t0 = performance.now();
     renderTask = page.render({ canvas: buf, viewport: vp, transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0] });
     await renderTask.promise;
     if (my !== pvSeq) return;
+    timed('page preview', performance.now() - t0);
     for (const c of [canvas, markCanvas]) {
       c.width = buf.width;
       c.height = buf.height;
@@ -856,7 +871,6 @@ function showStatus() {
     $('progress').textContent = `Reading manuals: ${r.done} of ${r.total}${left ? `, about ${left} min left` : ''}`;
   } else $('progress').textContent = '';
   const probs = [...manuals.values()].filter((m) => m.error || m.empty).sort((a, b) => a.name.localeCompare(b.name));
-  $('copy-profile').hidden = !manuals.size;
   $('problems').hidden = !probs.length;
   $('problems').querySelector('summary').textContent = `Problems (${probs.length})`;
   $('problems').querySelector('ul').replaceChildren(...probs.map((m) => {
@@ -909,29 +923,31 @@ async function showChanges() {
 }
 $('changes-open').onclick = () => $('changes').showModal();
 
-/** A compact, text-free diagnostic summary of every manual with a problem, to paste back for help. */
+/** Most problem manuals listed in the support report; the rest are only counted. */
+const MAX_PROBLEMS = 25;
+
+/** A compact, text-free summary of the manuals with a problem. File names are reduced to their shape (A letter, 9 digit). */
 function problemsReport() {
   const all = [...manuals.values()];
   const probs = all.filter((m) => m.error || m.empty).sort((a, b) => a.name.localeCompare(b.name));
   const count = (/** @type {(m: Manual) => boolean} */ f) => all.filter(f).length;
   const lines = [
-    `DeskLamp problems report ${new Date().toISOString().slice(0, 10)}`,
     `manuals ${all.length}, pages ${all.reduce((s, m) => s + m.pages, 0)}, with problems ${probs.length}, unreadable ${count((m) => !!m.error)}`,
     `overall: bookmarks ${count((m) => !!m.diag?.bm)}, detected headings ${count((m) => !!m.diag?.hd)}, neither ${count((m) => !!m.diag && !m.diag.bm && !m.diag.hd)}, ` +
       `title from heading ${count((m) => m.diag?.ts === 'heading')}, metadata ${count((m) => m.diag?.ts === 'metadata')}, none ${count((m) => m.diag?.ts === 'none')}, ` +
       `trusted page numbers ${count((m) => !!m.diag?.pr[1])}, revision found ${count((m) => !!m.diag?.rv)}, not yet analysed ${count((m) => !m.diag)}`,
     'legend: empty = pages with almost no text (first 40 listed); bm = bookmarks, hd = detected headings; title = how the title was found; ' +
       'size = body/largest text size on page 1; printed = pages with a page number / whether trusted',
-    '',
   ];
-  for (const m of probs) {
+  for (const m of probs.slice(0, MAX_PROBLEMS)) {
     const d = m.diag;
     const empty = m.empty ? `empty ${m.empty}/${m.pages}${d ? ` [${d.empty.join(',')}${m.empty > d.empty.length ? ',…' : ''}]` : ''}` : '';
     lines.push([
-      m.path, `${(m.size / 1048576).toFixed(1)} MB`, m.error ? `ERROR ${m.error}${d?.err ? ` (${d.err})` : ''}` : '', empty,
+      `${maskName(m.name)} (${(m.size / 1048576).toFixed(1)} MB)`, m.error ? `ERROR ${m.error}${d?.err ? ` (${maskMessage(d.err)})` : ''}` : '', empty,
       d ? `bm ${d.bm} hd ${d.hd} title ${d.ts} size ${d.sz.join('/')} printed ${d.pr[0]}${d.pr[1] ? ' trusted' : ''} rev ${d.rv ? 'yes' : 'no'}` : 'no details (reindex to add)',
     ].filter(Boolean).join(' | '));
   }
+  if (probs.length > MAX_PROBLEMS) lines.push(`…and ${probs.length - MAX_PROBLEMS} more with problems`);
   return lines.join('\n');
 }
 
@@ -999,17 +1015,42 @@ function profileReport() {
   return lines.join('\n');
 }
 
-/** @param {string} id @param {string} label @param {() => string} make */
-function copyButton(id, label, make) {
-  $(id).onclick = async () => {
-    const b = $(id);
-    await copyText(make());
-    b.textContent = 'Copied';
-    setTimeout(() => { b.textContent = label; }, 2000);
-  };
+/** The state of this PC's setup and index, for the support report. */
+async function stateLines() {
+  const perm = async (/** @type {Folder|null} */ d, /** @type {'read'|'readwrite'} */ mode) => (d ? await d.queryPermission({ mode }) : 'not chosen');
+  const est = await navigator.storage?.estimate?.().catch(() => null);
+  const mb = (/** @type {number|undefined} */ n) => (n === undefined ? '?' : `${(n / 1048576).toFixed(0)} MB`);
+  return [
+    `manuals folder: ${folder ? 'chosen' : files.size ? 'picked the older way (asks every visit)' : 'not chosen'}, permission ${await perm(folder, 'read')}`,
+    `DeskLamp folder: ${dataDir ? 'chosen' : 'not chosen'}, permission ${await perm(dataDir, 'readwrite')}`,
+    `manuals ${manuals.size}, pages ${[...manuals.values()].reduce((s, m) => s + m.pages, 0)}, files seen in folder ${files.size}, reading now ${reading ? `${reading.done} of ${reading.total}` : 'no'}`,
+    `index format ${indexFormat}, this PC's storage used ${mb(est?.usage)} of ${mb(est?.quota)}`,
+  ];
 }
-copyButton('copy-problems', 'Copy problems report', problemsReport);
-copyButton('copy-profile', 'Copy library profile', profileReport);
+
+/** Everything worth pasting when something looks wrong: no document text, file names or search words. */
+async function supportReport() {
+  trail('copy support report');
+  const section = (/** @type {string} */ title, /** @type {string[]} */ lines) => ['', `== ${title}`, ...lines];
+  return [
+    `DeskLamp support report ${new Date().toISOString().slice(0, 10)}`,
+    'Document text, file names and search words are replaced by placeholders; error type names are kept. Nothing is sent anywhere.',
+    ...section('Debug info', [`version ${$('version').textContent}`, ...environmentLines()]),
+    ...section('State', await stateLines()),
+    ...section('Timings', timingLines()),
+    ...section(`Recent errors and warnings (${consoleLog.length}, newest last)`, consoleLines()),
+    ...section('Recent actions', trailLines()),
+    ...section('Problems', [problemsReport()]),
+    ...section('Library profile', [profileReport().split('\n').slice(1).join('\n').trimEnd() || 'no manuals yet']),
+  ].join('\n');
+}
+
+$('copy-support').onclick = async () => {
+  const b = $('copy-support');
+  await copyText(await supportReport());
+  b.textContent = 'Copied';
+  setTimeout(() => { b.textContent = 'Copy support report'; }, 2000);
+};
 
 async function resetAll() {
   gen++;
@@ -1063,6 +1104,7 @@ $('pick-data').onclick = $('data').onclick = async () => {
 };
 $('reconnect').onclick = askNext;
 $('reindex').onclick = async () => {
+  trail('reindex');
   const entries = [...files.values()];
   await resetAll();
   if (folder && (await folder.queryPermission({ mode: 'read' })) === 'granted') connect();
@@ -1072,7 +1114,12 @@ $('reindex').onclick = async () => {
 addEventListener('resize', schedulePreview);
 
 // ---- Start ----
-settings = (await call('init')).settings; // init clears saved data first if an older, incompatible release made it
+const initStart = performance.now();
+const init = await call('init');
+timed('index load from this PC', performance.now() - initStart);
+
+indexFormat = init.format;
+settings = init.settings; // init clears saved data first if an older, incompatible release made it
 for (const m of await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manuals').getAll())) remember(m);
 showChanges();
 folder = (await kvGet('folder')) || null;
@@ -1086,6 +1133,8 @@ $('data-done').hidden = !dataDir;
 await showAccess();
 showStatus();
 $('q').focus();
+timed('startup until ready', performance.now());
+trail('page ready');
 if ($('q').value.trim()) runSearch(); // typed before the page was ready
 await pullIndex();
 if (await granted(folder, 'read')) connect();
