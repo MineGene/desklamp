@@ -42,6 +42,7 @@
   <span class="grow"></span>
   <button id="reconnect" hidden>Allow folder access</button>
   <label id="recheck-wrap" hidden>Check folder <input id="recheck" type="file" webkitdirectory></label>
+  <button id="changes-open" hidden>What changed</button>
   <button id="data">DeskLamp folder</button>
   <button id="change">Manuals folder</button>
   <button id="reindex">Reindex</button>
@@ -58,6 +59,13 @@
     <label id="edit-typename-wrap">Plain name for all <b id="edit-typename-code"></b> documents <input id="edit-typename"></label>
     <p class="hint">Leave a field empty to use what DeskLamp found in the manual. Saved for every PC.</p>
     <menu><button value="save" class="accent">Save</button> <button value="cancel">Cancel</button></menu>
+  </form>
+</dialog>
+<dialog id="changes" aria-labelledby="changes-h">
+  <form method="dialog">
+    <h2 id="changes-h">What changed</h2>
+    <ul id="changes-list"></ul>
+    <menu><button type="button" id="changes-copy">Copy</button> <button value="close" class="accent">Close</button></menu>
   </form>
 </dialog>
 <script type="x-lib" id="lib-pdf">/*PDFJS*/</script>

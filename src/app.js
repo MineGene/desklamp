@@ -146,6 +146,7 @@ async function loadShared(always) {
     await kvPut('syncedAt', f.lastModified);
   }
   showStatus();
+  showChanges();
   refreshSoon(true);
   return true;
 }
@@ -226,6 +227,9 @@ async function useDataFolder(h) {
   if (!folder) { const m = await findSub(h, /manuals/i); if (m) await useFolder(m); }
 }
 
+/** Whether changes are being noted in the changelog (not during the first read of a folder). */
+let tracking = false;
+
 /** Brings the index up to date with the folder: read new or changed manuals, drop deleted ones. @param {Entry[]} entries */
 async function sync(entries) {
   await pulling; // a shared index being loaded may already cover these manuals
@@ -233,9 +237,10 @@ async function sync(entries) {
   files = new Map(entries.map((e) => [e.path, e]));
   schedulePreview();
   let changed = false;
+  tracking = manuals.size > 0; // the first full read is not a "change"
   for (const m of [...manuals.values()]) {
     if (!files.has(m.path)) {
-      await call('remove', { manual: m });
+      await call('remove', { manual: m, log: tracking });
       manuals.delete(m.path);
       byId.delete(m.id);
       changed = true;
@@ -248,6 +253,7 @@ async function sync(entries) {
   if (g !== gen) return;
   await readAll(todo, g);
   if (g === gen && (changed || todo.length)) await pushIndex();
+  if (g === gen) showChanges();
 }
 
 // ---- Reading PDFs ----
@@ -342,7 +348,7 @@ async function readOne(e, w, g) {
   const kept = stripRepeats(pages);
   diag.edge = edgePatterns(pages);
   diag.rm = pages.reduce((n, t, i) => n + t.split('\n').length - kept[i].split('\n').length, 0);
-  await call('add', { manual: m, pages: kept });
+  await call('add', { manual: m, pages: kept, log: tracking });
   remember(m);
 }
 
@@ -855,6 +861,49 @@ function showStatus() {
   }));
 }
 
+// ---- What changed ----
+const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const DAY = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+const arrow = (/** @type {any[]} */ ab, /** @type {(x: any) => string} */ f = String) => (ab[0] === ab[1] ? f(ab[1]) : `${f(ab[0])} → ${f(ab[1])}`);
+const kb = (/** @type {number} */ n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+
+/** @param {any} c one changelog entry, as plain text lines */
+function changeLines(c) {
+  const head = `${c.kind === 'added' ? 'Added' : c.kind === 'removed' ? 'Removed' : 'Updated'}: ${c.title ? `${c.title} (${c.name})` : c.name}`;
+  const out = [head];
+  if (c.error) out.push(`Could not be read: ${c.error}`);
+  if (c.rev) out.push(`Revision: ${c.rev.map((/** @type {string} */ r) => r || 'none').join(' → ')}`);
+  if (c.kind === 'changed') {
+    out.push(`Pages: ${arrow(c.pages)}`);
+    if (c.changed) out.push(c.changed.length || c.gone ? `Text changed on ${c.changed.length ? `page${c.changed.length > 1 ? 's' : ''} ${c.changed.join(', ')}${c.changed.length >= 40 ? '…' : ''}` : 'no current pages'}${c.gone ? `; ${c.gone} old page${c.gone > 1 ? 's' : ''} gone` : ''}` : 'No page text changed');
+    out.push(`File: ${arrow(c.size, kb)}, saved ${DAY.format(c.modified[1])}`);
+  } else {
+    const i = c.kind === 'added' ? 1 : 0;
+    out.push(`${c.pages[i]} pages, ${kb(c.size[i])}, saved ${DAY.format(c.modified[i])}`);
+  }
+  return out;
+}
+
+/** Fills the "What changed" list, newest first, and shows its button when there is something to show. */
+async function showChanges() {
+  /** @type {any[]} */
+  const list = await call('changes');
+  $('changes-open').hidden = !list.length;
+  $('changes-open').textContent = `What changed (${list.length})`;
+  $('changes-list').replaceChildren(...[...list].reverse().map((c) => {
+    const li = document.createElement('li');
+    const [head, ...rest] = changeLines(c);
+    const b = document.createElement('b');
+    b.textContent = head;
+    const when = document.createElement('small');
+    when.textContent = WHEN.format(c.at);
+    li.append(b, ' ', when, ...rest.flatMap((l) => [document.createElement('br'), l]));
+    return li;
+  }));
+  $('changes-copy').onclick = () => navigator.clipboard.writeText([...list].reverse().map((c) => `${WHEN.format(c.at)}\n${changeLines(c).join('\n')}`).join('\n\n'));
+}
+$('changes-open').onclick = () => $('changes').showModal();
+
 /** A compact, text-free diagnostic summary of every manual with a problem, to paste back for help. */
 function problemsReport() {
   const all = [...manuals.values()];
@@ -965,6 +1014,7 @@ async function resetAll() {
   byId.clear();
   nextId = 1;
   res = null;
+  showChanges();
   render();
 }
 
@@ -1019,6 +1069,7 @@ addEventListener('resize', schedulePreview);
 // ---- Start ----
 settings = (await call('init')).settings; // init clears saved data first if an older, incompatible release made it
 for (const m of await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manuals').getAll())) remember(m);
+showChanges();
 folder = (await kvGet('folder')) || null;
 dataDir = (await kvGet('dataDir')) || null;
 if (!('showDirectoryPicker' in window)) {
