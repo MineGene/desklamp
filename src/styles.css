@@ -97,6 +97,7 @@ mark { background: var(--mark); color: inherit; border-radius: var(--r-sm); }
 #pv-marks { mix-blend-mode: multiply; pointer-events: none; }
 
 footer { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--bg1); border-top: 1px solid var(--stroke2); color: var(--fg3); font-size: 12px; line-height: 16px; flex-wrap: wrap; }
+footer #version { color: var(--fg3); font-size: 12px; line-height: 16px; padding-inline: 4px; white-space: nowrap; user-select: text; }
 footer .grow { flex: 1; }
 footer button { font-size: 12px; min-height: 28px; padding: 0 10px; font-weight: 400; background: transparent; border-color: transparent; color: var(--fg2); }
 footer button:hover { background: var(--subtle-hover); }
