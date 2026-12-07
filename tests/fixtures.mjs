@@ -152,6 +152,27 @@ export const MANUALS = {
       'Example Corporation, 1 Main Street', 'Document SG-01 revision B', 'Subject to export control', `page ${i + 1} of 6`,
     ]),
   },
+  'Cover Form.pdf': {
+    title: 'Untitled',
+    pages: [['#26 Valve Overhaul Revision C', 'Cover form'], ['Spindle valve reseating steps']],
+  },
+  'Junk Bookmarks.pdf': {
+    title: 'Junk Bookmarks',
+    pages: [['#26 Junk Bookmarks Guide', 'Intro line'], ['Turbine casing inspection steps']],
+    bookmarks: [['[NOTE]', 1, 0], ['3.', 1, 0], ['Overview', 1, 0], ['Casing Inspection', 2, 0]],
+  },
+  'Split Headings.pdf': {
+    title: 'Split Headings',
+    pages: [['#26 Split Headings Guide', 'Intro line'], ['#16 3.', '#16 Gasket Removal', 'Loosen the manifold clamps.'], ['#16 4.', '#16 Gasket Fitting', 'Seat the new manifold gasket.']],
+  },
+  'Fraction Footer.pdf': {
+    title: 'Fraction Footer',
+    pages: Array.from({ length: 6 }, (_, i) => [`Sensor flange calibration ${['one', 'two', 'three', 'four', 'five', 'six'][i]}`, 'Body line', `FX-01 B ${i + 3}/20`]),
+  },
+  'Scanned Sheet.pdf': {
+    title: 'Scanned Sheet',
+    pages: [[''], ['']],
+  },
   'broken.pdf': 'this is not a PDF',
 };
 

@@ -217,8 +217,12 @@ test('preview draws the page and highlights the words', async ({ page }) => {
 
 test('lists problem manuals', async ({ page }) => {
   await ready(page);
-  await expect(page.locator('#problems summary')).toHaveText('Problems (2)');
-  await expect(page.locator('#problems li')).toHaveText(['broken.pdf: could not be read', 'Hydraulic Pump HP-200.pdf: 1 of 6 pages have no text']);
+  await expect(page.locator('#problems summary')).toHaveText('Problems (3)');
+  await expect(page.locator('#problems li')).toHaveText([
+    'broken.pdf: could not be read',
+    'Hydraulic Pump HP-200.pdf: 1 of 6 pages have no text',
+    'Scanned Sheet.pdf: no searchable text (scanned images); search cannot find anything in it',
+  ]);
 });
 
 /** Clicks "Copy support report" and returns what was copied. @param {import('@playwright/test').Page} page */
@@ -246,6 +250,10 @@ test('support report has debug info, state, problems and the library profile, wi
   expect(report).toMatch(/startup until ready: 1x/);
   expect(report).toMatch(/search, \d+ matching pages/);
   expect(report).toMatch(/ERROR could not be read/);
+  expect(report).toContain('== Corrected automatically');
+  expect(report).toMatch(/titles with revision or date text removed: \d+/);
+  expect(report).toMatch(/manuals with no searchable text .*: 1/);
+  expect(report).toMatch(/no searchable text \| empty 2\/2/);
   expect(report).toMatch(/empty 1\/6 \[\d+\]/);
   expect(report).toMatch(/== (Type 1|Other \(remaining types\)): \d+ manuals/);
   expect(report).not.toContain('search, hydraulic');
@@ -379,6 +387,19 @@ test('detects headings, revision, titles and printed pages from varied layouts',
   // Page numbers printed alone count when they keep a steady offset from the PDF page.
   await search(page, 'gauge bravo procedure');
   await expect(page.locator('#results .top .pg')).toContainText('Page 2 (printed 4)');
+  // A revision field on the cover line is not part of the title.
+  await search(page, 'spindle valve reseating');
+  await expect(page.locator('#results .top h2')).toContainText('Valve Overhaul');
+  await expect(page.locator('#results .top h2')).not.toContainText('Revision');
+  // Bare numbers and bracketed labels are not headings; a number alone on its line joins the next line.
+  await search(page, 'turbine casing');
+  await expect(page.locator('#results .top .pg')).toContainText('Casing Inspection');
+  await expect(page.locator('#results .top .pg')).not.toContainText('NOTE');
+  await search(page, 'manifold clamps');
+  await expect(page.locator('#results .top .pg')).toContainText('3 Gasket Removal');
+  // "n/N" footers are used when they keep a steady offset, even if N is not the manual's length.
+  await search(page, 'sensor flange calibration three');
+  await expect(page.locator('#results .top .pg')).toContainText('Page 3 (printed 5)');
 });
 
 for (const scheme of ['light', 'dark']) {
