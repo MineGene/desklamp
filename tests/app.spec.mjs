@@ -150,6 +150,14 @@ test('snippets show the heading above the match and keep line breaks, without fo
   expect(await hit.locator('.sb').innerText()).toContain('\n');
 });
 
+test('snippets skip safety boxes and show the matching body line', async ({ page }) => {
+  await ready(page);
+  await search(page, 'power supply');
+  const hit = page.locator('#results .top .opt');
+  await expect(hit.locator('.sb')).toContainText('Isolate the power supply.');
+  expect(await hit.locator('.sb').innerText()).not.toMatch(/DANGER|approved procedure/);
+});
+
 test('every keyboard character can be typed without errors', async ({ page }) => {
   const errors = await ready(page);
   const chars = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('');
@@ -204,7 +212,7 @@ test('preview draws the page and highlights the words', async ({ page }) => {
   await ready(page);
   await search(page, 'MS28775-228');
   await expect(page.locator('#pv-head')).toContainText('HP-200 Hydraulic Pump Overhaul, page 3');
-  await expect(page.locator('#results .top .pg')).toHaveText('Page 3 · exact phrase');
+  await expect(page.locator('#results .top .pg')).toHaveText('Page 3');
   await expect(page.locator('#pv-canvas')).toBeVisible();
   await expect.poll(() => page.evaluate(() => {
     const c = document.querySelector('#pv-marks');
@@ -329,7 +337,7 @@ test('shows the name from the first page, and corrections are kept and searchabl
   expect(await topHit(page)).toBe('DOC-11-MA-0008.pdf p1');
   await expect(page.locator('#results .top h2')).toHaveText('Hydraulic Accumulator Servicing  DOC-11-MA-0008 · MA');
   await search(page, 'nitrogen');
-  await expect(page.locator('#results .top .pg')).toHaveText('Page 2 · ≈ 2 Precharge · all words');
+  await expect(page.locator('#results .top .pg')).toHaveText('Page 2 · ≈ 2 Precharge');
   await page.keyboard.press('F2');
   await page.locator('#edit-title').fill('Accumulator precharge card');
   await page.locator('#edit-rev').fill('C');

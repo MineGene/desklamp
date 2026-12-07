@@ -105,6 +105,26 @@ function parseQuery(q) {
 // A numbered heading line: "11.1 Compact System Replacement", "3. Removal", "2.1.4 Install".
 const HEADING = /^\d{1,2}(?:\.\d{1,2}){0,4}\.?\s+\p{Lu}[^\n]{2,90}$/u;
 
+// A safety box label ("DANGER!", "Warning:", "CAUTION") opening a boxed notice.
+const SAFETY = /^(?:danger|warning|caution|attention)\s*[!:.]?(?:\s|$)/i;
+
+/**
+ * Flags the lines that belong to a safety box: the label line and the lines after it, up to
+ * the first that ends a sentence (at most 6 lines, stopping at a numbered heading).
+ * @param {string[]} lines
+ */
+function safetyLines(lines) {
+  const box = lines.map(() => false);
+  for (let n = 0; n < lines.length; n++) {
+    if (!SAFETY.test(lines[n])) continue;
+    for (let k = n; k < Math.min(lines.length, n + 6) && (k === n || !HEADING.test(lines[k])); k++) {
+      box[k] = true;
+      if (k > n && /[.!]$/.test(lines[k])) break;
+    }
+  }
+  return box;
+}
+
 /**
  * A short excerpt around the best match: the nearest numbered heading above it (h), then the
  * matching line with a line of context either side (t, line breaks kept), and ranges to highlight.
@@ -126,10 +146,21 @@ function snippet(text, pq) {
   for (let n = 0, pos = 0; n < lines.length; n++, pos += lines[n - 1].length + 1) {
     if (pos + lines[n].length >= Math.max(at, 0)) { hitLine = n; break; }
   }
+  const box = safetyLines(lines);
+  if (box[hitLine]) {
+    // Prefer a matching line outside the safety boxes.
+    const ok = (/** @type {string} */ l) => {
+      const fl = fold(l);
+      return (pq.phrase.includes(' ') && fl.includes(pq.phrase)) || pq.words.some((w) => findWord(fl, w) >= 0);
+    };
+    const alt = lines.findIndex((l, n) => !box[n] && ok(l));
+    if (alt >= 0) hitLine = alt;
+  }
   let hi = -1;
   for (let n = hitLine; n >= 0 && hitLine - n < 60; n--) if (HEADING.test(lines[n])) { hi = n; break; }
   const from = Math.max(hi + 1, hitLine - 1);
-  let body = lines.slice(from, Math.min(lines.length, hitLine + 2)).join('\n');
+  let body = lines.slice(from, Math.min(lines.length, hitLine + 2))
+    .filter((_, i) => !box[from + i] || from + i === hitLine).join('\n');
   let s = body.length > 240 ? body.slice(0, 240) : body;
   if (s !== body) s = s.slice(0, Math.max(s.lastIndexOf(' '), 40)) + '…';
   if (from > hi + 1) s = '…' + s;

@@ -641,6 +641,12 @@ function fillSnippet(el, s) {
   el.append(body);
 }
 
+/** True when the results differ in match type, so the label tells them apart. */
+function mixedTiers() {
+  const hits = res?.hits;
+  return !!hits && hits.some((x) => x.tier !== hits[0].tier);
+}
+
 /** @param {Hit} h */
 function optEl(h) {
   const el = document.createElement('div');
@@ -653,7 +659,7 @@ function optEl(h) {
   const n = pageOf(h.id);
   const printed = m?.printed?.[n - 1];
   const section = sectionAt(m?.sections, n) && `${m?.detected ? '≈ ' : ''}${sectionAt(m?.sections, n)}`;
-  pg.textContent = [`Page ${n}${printed ? ` (printed ${printed})` : ''}`, section, ['', 'some words', 'all words', 'exact phrase'][h.tier]].filter(Boolean).join(' · ');
+  pg.textContent = [`Page ${n}${printed ? ` (printed ${printed})` : ''}`, section, mixedTiers() ? ['', 'some words', 'all words', 'exact phrase'][h.tier] : ''].filter(Boolean).join(' · ');
   const sn = document.createElement('div');
   sn.className = 'sn';
   fillSnippet(sn, res?.snippets[h.id]);
