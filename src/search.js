@@ -58,6 +58,19 @@ function indexTokens(text) {
   return out;
 }
 
+// Words that mean the same job in maintenance manuals: a search for one also finds the others.
+/** @type {Record<string, string[]>} */
+const ALSO = {
+  replace: ['replacement', 'removal', 'installation', 'remove', 'install'],
+  replacement: ['replace', 'removal', 'installation', 'remove', 'install'],
+  removal: ['remove', 'removing'],
+  remove: ['removal', 'removing'],
+  installation: ['install', 'installing'],
+  install: ['installation', 'installing'],
+  inspection: ['inspect', 'check'],
+  inspect: ['inspection', 'check'],
+};
+
 /**
  * Splits a typed search into slots. Each slot is one thing the user meant, written as a
  * MiniSearch query: a word, or alternatives for a part number written several ways.
@@ -81,7 +94,8 @@ function parseQuery(q) {
     if (j > i && parts.join('').length > 12) { parts = chunks[i]; j = i; }
     i = j;
     words.push(...parts);
-    if (parts.length === 1) slots.push(parts[0]);
+    if (parts.length === 1 && ALSO[parts[0]]) slots.push({ combineWith: 'OR', queries: [parts[0], ...ALSO[parts[0]]] });
+    else if (parts.length === 1) slots.push(parts[0]);
     else slots.push({ combineWith: 'OR', queries: [{ combineWith: 'AND', queries: parts }, parts.join('')] });
   }
   const phrase = t.replace(/\s+/g, ' ').trim();

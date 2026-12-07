@@ -23,7 +23,7 @@ function parseCsv(text) {
       else if (c === ',') { cells.push(cell); cell = ''; } else cell += c;
     }
     cells.push(cell);
-    rows.push({ search: cells[0], manual: cells[1], page: Number(cells[2]) });
+    rows.push({ search: cells[0], manual: cells[1], page: cells[2] ? Number(cells[2]) : 0 }); // blank page: any page
   }
   return rows;
 }
@@ -123,7 +123,8 @@ test('every test search finds the expected page first', async ({ page }) => {
   expect(rows.length).toBeGreaterThan(10);
   for (const r of rows) {
     await search(page, r.search);
-    expect.soft(await topHit(page), `search: ${r.search}`).toBe(`${r.manual} p${r.page}`);
+    const got = await topHit(page);
+    expect.soft(r.page ? got : got.replace(/ p\d+$/, ' p0'), `search: ${r.search}`).toBe(`${r.manual} p${r.page}`);
   }
   expect(errors).toEqual([]);
 });

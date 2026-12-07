@@ -63,7 +63,7 @@ export const MANUALS = {
     pages: [
       ['Check Valve Assembly'],
       ['Spring P/N 77-3300: inspect for wear.'],
-      ['Seat lapping procedure.'],
+      ['Seat lapping procedure.', 'Compact system replacement is not covered here.'],
       ['Hydraulic valve test at rated flow.'],
     ],
   },
@@ -80,6 +80,15 @@ export const MANUALS = {
     pages: [
       ['Confidential and proprietary', '# Hydraulic Accumulator Servicing', 'Document No. DOC-11-MA-0008'],
       ['Precharge the accumulator to 1500 psi with dry nitrogen.'],
+    ],
+  },
+  'DOC-25-MA-0101.pdf': {
+    title: '',
+    pages: [
+      ['# Complete Toilet Module', 'Component maintenance manual'],
+      ['Compact system description', 'The compact system flushes with a vacuum.'],
+      ['Compact system removal', 'Disconnect the compact system from the waste line.'],
+      ['Compact system installation', 'Install the compact system and test the flush.'],
     ],
   },
   'broken.pdf': 'this is not a PDF',

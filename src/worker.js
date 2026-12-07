@@ -205,6 +205,21 @@ const handlers = {
       h.score *= 1 + 0.15 * Math.log2(1 + (opens.get(Math.floor(h.id / PAGE_ID)) || 0));
     }
     list.sort((a, b) => b.tier - a.tier || b.score - a.score);
+    // Rank whole manuals: their best page's match type, then the strength of their best pages
+    // together, so a manual that covers the subject throughout beats one stray page.
+    // Pages count for more the better they match: an exact phrase outweighs all words, which
+    // outweighs some words, but several well-matching pages can beat one stray exact phrase.
+    /** @type {Map<number, {score: number, n: number}>} */
+    const man = new Map();
+    for (const h of list) {
+      const id = Math.floor(h.id / PAGE_ID);
+      const m = man.get(id) || { score: 0, n: 0 };
+      if (m.n < 5) m.score += ([0, 1, 3, 4][h.tier] * h.score) / (m.n + 1);
+      m.n++;
+      man.set(id, m);
+    }
+    const rank = (/** @type {{id: number}} */ h) => /** @type {{score: number}} */ (man.get(Math.floor(h.id / PAGE_ID))).score;
+    list.sort((a, b) => rank(b) - rank(a) || Math.floor(a.id / PAGE_ID) - Math.floor(b.id / PAGE_ID) || b.tier - a.tier || b.score - a.score);
     const hits = list.slice(0, limit).map((h) => ({ id: h.id, tier: h.tier, terms: [...h.terms] }));
     // Snippets for what the page shows first: up to 3 pages for each of the first 40 manuals.
     /** @type {Map<number, number>} */
