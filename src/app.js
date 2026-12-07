@@ -1217,7 +1217,12 @@ async function resetAll() {
 }
 
 // ---- Events ----
-$('q').addEventListener('input', () => runSearch());
+let typingTimer = 0;
+// Wait a moment after the last key so a fast typist triggers one search, not one per letter.
+$('q').addEventListener('input', () => {
+  clearTimeout(typingTimer);
+  typingTimer = window.setTimeout(() => runSearch(), 60);
+});
 $('q').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
   const o = opts[selected];
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
