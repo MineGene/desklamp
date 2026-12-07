@@ -7,7 +7,11 @@ export {};
  * @typedef {{id: number, path: string, name: string, title: string, size: number, modified: number, pages: number, empty: number,
  *   error?: string, diag?: Diag, rev?: string, sections?: any[][], detected?: boolean, printed?: string[]}} Manual
  */
-/** @typedef {{empty: number[], err?: string, ts: string, sz: number[], pr: number[], bm: number, hd: number, rv: number}} Diag */
+/**
+ * @typedef {{empty: number[], err?: string, ts: string, sz: number[], pr: number[], bm: number, hd: number, rv: number,
+ *   edge?: {h: [string, number][], f: [string, number][]}, rm?: number, pp?: string, rl?: string}} Diag
+ * What was found while reading: edge/rm/pp/rl feed the library profile (masked patterns only, no text).
+ */
 /** @typedef {{id: number, tier: number, terms: string[]}} Hit */
 /** @typedef {FileSystemDirectoryHandle & {queryPermission(o: object): Promise<string>, requestPermission(o: object): Promise<string>}} Folder */
 /** @typedef {{hits: Hit[], snippets: Record<number, {t: string, m: number[][]}>, pq: Query, total: number}} Results */
@@ -311,7 +315,11 @@ async function readOne(e, w, g) {
         const meta = typeof info?.Title === 'string' ? info.Title.trim().slice(0, 120) : '';
         diag.ts = !m.title ? 'none' : m.title === meta ? 'metadata' : 'heading';
       }
-      if (p <= 2 && !m.rev) m.rev = revisionOf(t, e.name);
+      if (p <= 2 && !m.rev) {
+        m.rev = revisionOf(t, e.name);
+        if (m.rev && !diag.rl) diag.rl = edgeOf(t, /\b(?:rev|revision)\b|\b[A-Z0-9]{1,3}\s+\d+\s*\/\s*\d+/i) || 'x';
+      }
+      if (!diag.pp && /\b\d{1,4}\s*(?:of|\/)\s*\d{1,4}\b/i.test(t) && printedPage(t, doc.numPages)) diag.pp = edgeOf(t, /\b\d{1,4}\s*(?:of|\/)\s*\d{1,4}\b/i) || 'x';
       m.printed.push(printedPage(t, doc.numPages));
       if (m.detected && m.sections.length < 500) for (const [depth, title] of headingsOf(tc.items)) m.sections.push([p, depth, title]);
       page.cleanup();
@@ -337,7 +345,10 @@ async function readOne(e, w, g) {
     m.printed = (m.printed || []).map((x) => (x.endsWith(` of ${total}`) ? x : ''));
     diag.pr[1] = 1;
   } else delete m.printed;
-  await call('add', { manual: m, pages: stripRepeats(pages), log: tracking });
+  const kept = stripRepeats(pages);
+  diag.edge = edgePatterns(pages);
+  diag.rm = pages.reduce((n, t, i) => n + t.split('\n').length - kept[i].split('\n').length, 0);
+  await call('add', { manual: m, pages: kept, log: tracking });
   remember(m);
 }
 
@@ -554,10 +565,12 @@ function groupEl(m, label) {
     g.classList.add('top');
     const l = document.createElement('div');
     l.className = 'label';
+    l.setAttribute('aria-hidden', 'true');
     l.textContent = label;
     g.append(l);
   }
   const h2 = document.createElement('h2');
+  h2.setAttribute('aria-hidden', 'true'); // the group's aria-label carries the same text; a listbox may only hold options
   h2.textContent = m ? display(m) : 'Manual';
   if (m) {
     g.dataset.path = m.path;
@@ -838,6 +851,7 @@ function showStatus() {
     $('progress').textContent = `Reading manuals: ${r.done} of ${r.total}${left ? `, about ${left} min left` : ''}`;
   } else $('progress').textContent = '';
   const probs = [...manuals.values()].filter((m) => m.error || m.empty).sort((a, b) => a.name.localeCompare(b.name));
+  $('copy-profile').hidden = !manuals.size;
   $('problems').hidden = !probs.length;
   $('problems').querySelector('summary').textContent = `Problems (${probs.length})`;
   $('problems').querySelector('ul').replaceChildren(...probs.map((m) => {
@@ -916,8 +930,8 @@ function problemsReport() {
   return lines.join('\n');
 }
 
-$('copy-problems').onclick = async () => {
-  const text = problemsReport(), b = $('copy-problems');
+/** Puts text on the clipboard. @param {string} text */
+async function copyText(text) {
   try { await navigator.clipboard.writeText(text); } catch {
     const ta = document.createElement('textarea');
     ta.value = text;
@@ -926,9 +940,71 @@ $('copy-problems').onclick = async () => {
     document.execCommand('copy');
     ta.remove();
   }
-  b.textContent = 'Copied';
-  setTimeout(() => { b.textContent = 'Copy problems report'; }, 2000);
-};
+}
+
+/** The most common values with counts, "a ×3; b ×2". @param {Iterable<string>} values @param {number} n */
+function common(values, n = 5) {
+  /** @type {Map<string, number>} */
+  const c = new Map();
+  for (const v of values) if (v) c.set(v, (c.get(v) || 0) + 1);
+  return [...c].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k} ×${v}`).join('; ') || 'none';
+}
+
+/**
+ * How the library is laid out, per document type, with every word masked ([Word], [CODE], [n]).
+ * Safe to paste into a chat: no real text, names or codes. Document types come from the file names.
+ */
+function profileReport() {
+  const all = [...manuals.values()].filter((m) => !m.error);
+  const pct = (/** @type {number} */ n, /** @type {number} */ of) => `${of ? Math.round((100 * n) / of) : 0}%`;
+  /** @type {Map<string, Manual[]>} */
+  const groups = new Map();
+  for (const m of all) {
+    const k = autoType(m) || '(no type code)';
+    groups.set(k, [...(groups.get(k) || []), m]);
+  }
+  const ordered = [...groups.values()].sort((a, b) => b.length - a.length);
+  const lines = [
+    `DeskLamp library profile ${new Date().toISOString().slice(0, 10)}`,
+    'Words, names and codes are replaced by placeholders: [n] number, [CODE] letters+digits, [LETTER] one capital, [CAPS] [Word] [Words] words. Types are numbered by size.',
+    `manuals ${all.length}, pages ${all.reduce((s, m) => s + m.pages, 0)}, unreadable ${manuals.size - all.length}, not yet analysed ${all.filter((m) => !m.diag?.edge).length} (reindex to include them)`,
+    '',
+  ];
+  ordered.forEach((g, i) => {
+    const an = g.filter((m) => m.diag?.edge);
+    const pages = g.reduce((s, m) => s + m.pages, 0);
+    const empty = g.reduce((s, m) => s + m.empty, 0);
+    const ratios = an.map((m) => (m.diag?.sz[0] ? (m.diag.sz[1] / m.diag.sz[0]).toFixed(1) : '0'));
+    const heads = g.flatMap((m) => (m.sections || []).slice(0, 200).map((x) => `d${x[1]} ${maskLine(String(x[2]))}`));
+    lines.push(
+      `== Type ${i + 1}: ${g.length} manuals, ${pages} pages, file-name shape ${common(g.map((m) => maskName(m.name)), 2)}`,
+      `bookmarks ${pct(g.filter((m) => m.diag?.bm).length, g.length)}, detected headings ${pct(g.filter((m) => m.diag?.hd).length, g.length)}, neither ${pct(g.filter((m) => m.diag && !m.diag.bm && !m.diag.hd).length, g.length)}`,
+      `empty pages ${pct(empty, pages)}, mostly-empty manuals (scanned?) ${g.filter((m) => m.pages && m.empty / m.pages >= 0.5).length}`,
+      `title source: ${common(an.map((m) => m.diag?.ts || ''), 3)}; title patterns: ${common(g.map((m) => maskLine(m.title)), 4)}`,
+      `page-1 largest/body size ratio: ${common(ratios, 4)}`,
+      `heading patterns (depth, masked): ${common(heads, 8)}`,
+      `header patterns (manuals having it): ${common(an.flatMap((m) => (m.diag?.edge?.h || []).map((x) => x[0])), 6)}`,
+      `footer patterns (manuals having it): ${common(an.flatMap((m) => (m.diag?.edge?.f || []).map((x) => x[0])), 6)}`,
+      `revision found ${pct(an.filter((m) => m.diag?.rv).length, an.length)}, placed: ${common(an.map((m) => ({ t: 'top', b: 'bottom', x: 'elsewhere' })[m.diag?.rl || ''] || ''), 3)}`,
+      `printed page numbers ${pct(an.filter((m) => m.diag?.pp).length, an.length)}, placed: ${common(an.map((m) => ({ t: 'top', b: 'bottom', x: 'elsewhere' })[m.diag?.pp || ''] || ''), 3)}, trusted ${pct(an.filter((m) => m.diag?.pr[1]).length, an.length)}`,
+      `repeated header/footer lines removed per page: ${an.length ? (an.reduce((s, m) => s + (m.diag?.rm || 0), 0) / Math.max(1, an.reduce((s, m) => s + m.pages, 0))).toFixed(1) : '0'}`,
+      '',
+    );
+  });
+  return lines.join('\n');
+}
+
+/** @param {string} id @param {string} label @param {() => string} make */
+function copyButton(id, label, make) {
+  $(id).onclick = async () => {
+    const b = $(id);
+    await copyText(make());
+    b.textContent = 'Copied';
+    setTimeout(() => { b.textContent = label; }, 2000);
+  };
+}
+copyButton('copy-problems', 'Copy problems report', problemsReport);
+copyButton('copy-profile', 'Copy library profile', profileReport);
 
 async function resetAll() {
   gen++;
