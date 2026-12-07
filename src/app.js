@@ -923,32 +923,55 @@ async function showChanges() {
 }
 $('changes-open').onclick = () => $('changes').showModal();
 
-/** Most problem manuals listed in the support report; the rest are only counted. */
-const MAX_PROBLEMS = 25;
+/** Most problem lines listed in the support report; the rest are only counted. */
+const MAX_PROBLEMS = 12;
 
-/** A compact, text-free summary of the manuals with a problem. File names are reduced to their shape (A letter, 9 digit). */
-function problemsReport() {
-  const all = [...manuals.values()];
-  const probs = all.filter((m) => m.error || m.empty).sort((a, b) => a.name.localeCompare(b.name));
-  const count = (/** @type {(m: Manual) => boolean} */ f) => all.filter(f).length;
-  const lines = [
-    `manuals ${all.length}, pages ${all.reduce((s, m) => s + m.pages, 0)}, with problems ${probs.length}, unreadable ${count((m) => !!m.error)}`,
-    `overall: bookmarks ${count((m) => !!m.diag?.bm)}, detected headings ${count((m) => !!m.diag?.hd)}, neither ${count((m) => !!m.diag && !m.diag.bm && !m.diag.hd)}, ` +
-      `title from heading ${count((m) => m.diag?.ts === 'heading')}, metadata ${count((m) => m.diag?.ts === 'metadata')}, none ${count((m) => m.diag?.ts === 'none')}, ` +
-      `trusted page numbers ${count((m) => !!m.diag?.pr[1])}, revision found ${count((m) => !!m.diag?.rv)}, not yet analysed ${count((m) => !m.diag)}`,
-    'legend: empty = pages with almost no text (first 40 listed); bm = bookmarks, hd = detected headings; title = how the title was found; ' +
-      'size = body/largest text size on page 1; printed = pages with a page number / whether trusted',
-  ];
-  for (const m of probs.slice(0, MAX_PROBLEMS)) {
+/** Page numbers listed per manual with empty pages. */
+const MAX_EMPTY_PAGES = 8;
+
+/** The manuals with a problem (unreadable, or with pages that have no text), by name. */
+function problemManuals() {
+  return [...manuals.values()].filter((m) => m.error || m.empty).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * The manuals with a problem, as masked text. Manuals that differ only by name and size are listed once with a count.
+ * File names are reduced to their shape (A letter, 9 digit).
+ */
+function problemLines() {
+  /** @type {Map<string, Manual[]>} */
+  const groups = new Map();
+  const detail = (/** @type {Manual} */ m) => {
     const d = m.diag;
-    const empty = m.empty ? `empty ${m.empty}/${m.pages}${d ? ` [${d.empty.join(',')}${m.empty > d.empty.length ? ',…' : ''}]` : ''}` : '';
-    lines.push([
-      `${maskName(m.name)} (${(m.size / 1048576).toFixed(1)} MB)`, m.error ? `ERROR ${m.error}${d?.err ? ` (${maskMessage(d.err)})` : ''}` : '', empty,
+    const pages = d ? d.empty.slice(0, MAX_EMPTY_PAGES) : [];
+    const empty = m.empty ? `empty ${m.empty}/${m.pages}${d ? ` [${pages.join(',')}${m.empty > pages.length ? ',…' : ''}]` : ''}` : '';
+    return [
+      m.error ? `ERROR ${m.error}${d?.err ? ` (${maskMessage(d.err)})` : ''}` : '', empty,
       d ? `bm ${d.bm} hd ${d.hd} title ${d.ts} size ${d.sz.join('/')} printed ${d.pr[0]}${d.pr[1] ? ' trusted' : ''} rev ${d.rv ? 'yes' : 'no'}` : 'no details (reindex to add)',
-    ].filter(Boolean).join(' | '));
+    ].filter(Boolean).join(' | ');
+  };
+  for (const m of problemManuals()) {
+    const k = detail(m);
+    groups.set(k, [...(groups.get(k) || []), m]);
   }
-  if (probs.length > MAX_PROBLEMS) lines.push(`…and ${probs.length - MAX_PROBLEMS} more with problems`);
-  return lines.join('\n');
+  const rows = [...groups].sort((a, b) => b[1].length - a[1].length);
+  const lines = rows.slice(0, MAX_PROBLEMS).map(([k, g]) => (g.length > 1
+    ? `${g.length} × ${k}`
+    : `${maskName(g[0].name)} (${(g[0].size / 1048576).toFixed(1)} MB) | ${k}`));
+  const rest = rows.slice(MAX_PROBLEMS).reduce((n, [, g]) => n + g.length, 0);
+  if (rest) lines.push(`…and ${rest} more with problems`);
+  return lines;
+}
+
+/** Counts of how the library was read, for the summary. */
+function libraryCounts() {
+  const all = [...manuals.values()];
+  const count = (/** @type {(m: Manual) => boolean} */ f) => all.filter(f).length;
+  const unanalysed = count((m) => !m.diag);
+  return `bookmarks ${count((m) => !!m.diag?.bm)}, detected headings ${count((m) => !!m.diag?.hd)}, neither ${count((m) => !!m.diag && !m.diag.bm && !m.diag.hd)}; ` +
+    `titles from heading ${count((m) => m.diag?.ts === 'heading')}, metadata ${count((m) => m.diag?.ts === 'metadata')}, none ${count((m) => m.diag?.ts === 'none')}; ` +
+    `trusted page numbers ${count((m) => !!m.diag?.pr[1])}, revision found ${count((m) => !!m.diag?.rv)}` +
+    (unanalysed ? `; ${unanalysed} not yet analysed (reindex)` : '');
 }
 
 /** Puts text on the clipboard. @param {string} text */
@@ -971,48 +994,63 @@ function common(values, n = 5) {
   return [...c].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k} ×${v}`).join('; ') || 'none';
 }
 
+/** Document types with fewer manuals than this are merged into one "Other" group in the profile. */
+const MIN_TYPE_SIZE = 5;
+
+/** How many patterns are listed per category in the profile. */
+const TOP_PATTERNS = 3;
+
 /**
  * How the library is laid out, per document type, with every word masked ([Word], [CODE], [n]).
  * Safe to paste into a chat: no real text, names or codes. Document types come from the file names.
+ * @returns {string[]}
  */
-function profileReport() {
+function profileLines() {
   const all = [...manuals.values()].filter((m) => !m.error);
+  if (!all.length) return ['no manuals yet'];
   const pct = (/** @type {number} */ n, /** @type {number} */ of) => `${of ? Math.round((100 * n) / of) : 0}%`;
+  const place = (/** @type {string|undefined} */ p) => ({ t: 'top', b: 'bottom', x: 'elsewhere' })[p || ''] || '';
   /** @type {Map<string, Manual[]>} */
-  const groups = new Map();
+  const byType = new Map();
   for (const m of all) {
     const k = autoType(m) || '(no type code)';
-    groups.set(k, [...(groups.get(k) || []), m]);
+    byType.set(k, [...(byType.get(k) || []), m]);
   }
-  const ordered = [...groups.values()].sort((a, b) => b.length - a.length);
+  const big = [...byType.values()].filter((g) => g.length >= MIN_TYPE_SIZE).sort((a, b) => b.length - a.length);
+  const other = [...byType.values()].filter((g) => g.length < MIN_TYPE_SIZE).flat();
+  /** @type {[string, Manual[]][]} */
+  const groups = big.map((g, i) => [`Type ${i + 1}`, g]);
+  if (other.length) groups.push(['Other (small types)', other]);
   const lines = [
-    `DeskLamp library profile ${new Date().toISOString().slice(0, 10)}`,
     'Words, names and codes are replaced by placeholders: [n] number, [CODE] letters+digits, [LETTER] one capital, [CAPS] [Word] [Words] words. Types are numbered by size.',
-    `manuals ${all.length}, pages ${all.reduce((s, m) => s + m.pages, 0)}, unreadable ${manuals.size - all.length}, not yet analysed ${all.filter((m) => !m.diag?.edge).length} (reindex to include them)`,
-    '',
   ];
-  ordered.forEach((g, i) => {
+  for (const [label, g] of groups) {
     const an = g.filter((m) => m.diag?.edge);
     const pages = g.reduce((s, m) => s + m.pages, 0);
     const empty = g.reduce((s, m) => s + m.empty, 0);
+    const scanned = g.filter((m) => m.pages && m.empty / m.pages >= 0.5).length;
     const ratios = an.map((m) => (m.diag?.sz[0] ? (m.diag.sz[1] / m.diag.sz[0]).toFixed(1) : '0'));
     const heads = g.flatMap((m) => (m.sections || []).slice(0, 200).map((x) => `d${x[1]} ${maskLine(String(x[2]))}`));
+    const rm = an.length ? (an.reduce((s, m) => s + (m.diag?.rm || 0), 0) / Math.max(1, an.reduce((s, m) => s + m.pages, 0))).toFixed(1) : '0';
+    const rows = [
+      ['', `bookmarks ${pct(g.filter((m) => m.diag?.bm).length, g.length)}, detected headings ${pct(g.filter((m) => m.diag?.hd).length, g.length)}, ` +
+        `neither ${pct(g.filter((m) => m.diag && !m.diag.bm && !m.diag.hd).length, g.length)}; empty pages ${pct(empty, pages)}${scanned ? `, mostly-empty (scanned?) ${scanned}` : ''}`],
+      ['title source', common(an.map((m) => m.diag?.ts || ''), TOP_PATTERNS)],
+      ['title patterns', common(g.map((m) => maskLine(m.title)), TOP_PATTERNS)],
+      ['page-1 largest/body size', common(ratios, TOP_PATTERNS)],
+      ['heading patterns', common(heads, TOP_PATTERNS)],
+      ['header', common(an.flatMap((m) => (m.diag?.edge?.h || []).map((x) => x[0])), TOP_PATTERNS)],
+      ['footer', common(an.flatMap((m) => (m.diag?.edge?.f || []).map((x) => x[0])), TOP_PATTERNS)],
+      ['revision', `${pct(an.filter((m) => m.diag?.rv).length, an.length)}, ${common(an.map((m) => place(m.diag?.rl)), 2)}`],
+      ['printed page numbers', `${pct(an.filter((m) => m.diag?.pp).length, an.length)}, ${common(an.map((m) => place(m.diag?.pp)), 2)}, trusted ${pct(an.filter((m) => m.diag?.pr[1]).length, an.length)}`],
+      ['repeated lines removed per page', rm],
+    ];
     lines.push(
-      `== Type ${i + 1}: ${g.length} manuals, ${pages} pages, file-name shape ${common(g.map((m) => maskName(m.name)), 2)}`,
-      `bookmarks ${pct(g.filter((m) => m.diag?.bm).length, g.length)}, detected headings ${pct(g.filter((m) => m.diag?.hd).length, g.length)}, neither ${pct(g.filter((m) => m.diag && !m.diag.bm && !m.diag.hd).length, g.length)}`,
-      `empty pages ${pct(empty, pages)}, mostly-empty manuals (scanned?) ${g.filter((m) => m.pages && m.empty / m.pages >= 0.5).length}`,
-      `title source: ${common(an.map((m) => m.diag?.ts || ''), 3)}; title patterns: ${common(g.map((m) => maskLine(m.title)), 4)}`,
-      `page-1 largest/body size ratio: ${common(ratios, 4)}`,
-      `heading patterns (depth, masked): ${common(heads, 8)}`,
-      `header patterns (manuals having it): ${common(an.flatMap((m) => (m.diag?.edge?.h || []).map((x) => x[0])), 6)}`,
-      `footer patterns (manuals having it): ${common(an.flatMap((m) => (m.diag?.edge?.f || []).map((x) => x[0])), 6)}`,
-      `revision found ${pct(an.filter((m) => m.diag?.rv).length, an.length)}, placed: ${common(an.map((m) => ({ t: 'top', b: 'bottom', x: 'elsewhere' })[m.diag?.rl || ''] || ''), 3)}`,
-      `printed page numbers ${pct(an.filter((m) => m.diag?.pp).length, an.length)}, placed: ${common(an.map((m) => ({ t: 'top', b: 'bottom', x: 'elsewhere' })[m.diag?.pp || ''] || ''), 3)}, trusted ${pct(an.filter((m) => m.diag?.pr[1]).length, an.length)}`,
-      `repeated header/footer lines removed per page: ${an.length ? (an.reduce((s, m) => s + (m.diag?.rm || 0), 0) / Math.max(1, an.reduce((s, m) => s + m.pages, 0))).toFixed(1) : '0'}`,
-      '',
+      `== ${label}: ${g.length} manuals, ${pages} pages, file-name shape ${common(g.map((m) => maskName(m.name)), 2)}`,
+      ...rows.filter(([, v]) => v !== 'none' && v !== '0').map(([k, v]) => (k ? `${k}: ${v}` : v)),
     );
-  });
-  return lines.join('\n');
+  }
+  return lines;
 }
 
 /** The state of this PC's setup and index, for the support report. */
@@ -1020,30 +1058,42 @@ async function stateLines() {
   const perm = async (/** @type {Folder|null} */ d, /** @type {'read'|'readwrite'} */ mode) => (d ? await d.queryPermission({ mode }) : 'not chosen');
   const est = await navigator.storage?.estimate?.().catch(() => null);
   const mb = (/** @type {number|undefined} */ n) => (n === undefined ? '?' : `${(n / 1048576).toFixed(0)} MB`);
+  const all = [...manuals.values()];
+  const probs = problemManuals();
+  const unreadable = all.filter((m) => m.error).length;
+  const [manualsPerm, dataPerm] = [await perm(folder, 'read'), await perm(dataDir, 'readwrite')];
+  const folders = `manuals folder ${folder ? 'chosen' : files.size ? 'picked the older way (asks every visit)' : 'not chosen'}, permission ${manualsPerm}; ` +
+    `DeskLamp folder ${dataDir ? 'chosen' : 'not chosen'}, permission ${dataPerm}`;
   return [
-    `manuals folder: ${folder ? 'chosen' : files.size ? 'picked the older way (asks every visit)' : 'not chosen'}, permission ${await perm(folder, 'read')}`,
-    `DeskLamp folder: ${dataDir ? 'chosen' : 'not chosen'}, permission ${await perm(dataDir, 'readwrite')}`,
-    `manuals ${manuals.size}, pages ${[...manuals.values()].reduce((s, m) => s + m.pages, 0)}, files seen in folder ${files.size}, reading now ${reading ? `${reading.done} of ${reading.total}` : 'no'}`,
+    `${all.length} manuals, ${all.reduce((s, m) => s + m.pages, 0)} pages (${files.size} files seen in folder); ${probs.length} with problems, ${unreadable} unreadable; ` +
+      `${consoleLog.length} errors or warnings; ${reading ? `reading now ${reading.done} of ${reading.total}` : 'not reading'}`,
+    folders,
     `index format ${indexFormat}, this PC's storage used ${mb(est?.usage)} of ${mb(est?.quota)}`,
+    libraryCounts(),
   ];
 }
 
 /** Everything worth pasting when something looks wrong: no document text, file names or search words. */
 async function supportReport() {
   trail('copy support report');
-  const section = (/** @type {string} */ title, /** @type {string[]} */ lines) => ['', `== ${title}`, ...lines];
+  /** Sections with nothing to show are left out. @param {string} title @param {string[]} lines */
+  const section = (title, lines) => (lines.length ? ['', `== ${title}`, ...lines] : []);
+  const probs = problemLines();
   return [
     `DeskLamp support report ${new Date().toISOString().slice(0, 10)}`,
     'Document text, file names and search words are replaced by placeholders; error type names are kept. Nothing is sent anywhere.',
+    ...section('Summary', await stateLines()),
     ...section('Debug info', [`version ${$('version').textContent}`, ...environmentLines()]),
-    ...section('State', await stateLines()),
-    ...section('Timings', timingLines()),
-    ...section(`Recent errors and warnings (${consoleLog.length}, newest last)`, consoleLines()),
-    ...section('Recent actions', trailLines()),
-    ...section('Problems', [problemsReport()]),
-    ...section('Library profile', [profileReport().split('\n').slice(1).join('\n').trimEnd() || 'no manuals yet']),
+    ...section('Timings', timingLines().filter((l) => l !== 'none yet')),
+    ...section(`Errors and warnings (${consoleLog.length}, newest last)`, consoleLog.length ? consoleLines() : []),
+    ...section('Recent actions', trailLines().filter((l) => l !== 'none').slice(-RECENT_ACTIONS)),
+    ...section(`Problems (${problemManuals().length})`, probs.length ? ['empty = pages with almost no text; bm = bookmarks, hd = detected headings; size = body/largest text on page 1; printed = pages with a page number', ...probs] : []),
+    ...section('Library profile', profileLines()),
   ].join('\n');
 }
+
+/** Most recent actions listed in the support report. */
+const RECENT_ACTIONS = 8;
 
 $('copy-support').onclick = async () => {
   const b = $('copy-support');

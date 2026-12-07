@@ -222,19 +222,21 @@ test('support report has debug info, state, problems and the library profile, wi
   await ready(page);
   await search(page, 'hydraulic');
   const report = await supportReport(page);
-  for (const heading of ['Debug info', 'State', 'Timings', 'Recent errors and warnings', 'Recent actions', 'Problems', 'Library profile']) {
+  for (const heading of ['Summary', 'Debug info', 'Timings', 'Recent actions', 'Problems', 'Library profile']) {
     expect(report).toContain(`== ${heading}`);
   }
   expect(report).toMatch(/browser: .*Chromium/);
   expect(report).toMatch(/devicePixelRatio/);
   expect(report).toMatch(/theme (light|dark)/);
   expect(report).toMatch(/index format \d+/);
-  expect(report).toMatch(/manuals \d+, pages \d+/);
+  expect(report).toMatch(/\d+ manuals, \d+ pages/);
+  expect(report).toMatch(/\d+ with problems, \d+ unreadable; 0 errors or warnings/);
+  expect(report).not.toContain('== Errors and warnings');
   expect(report).toMatch(/startup until ready: 1x/);
   expect(report).toMatch(/search, \d+ matching pages/);
   expect(report).toMatch(/ERROR could not be read/);
   expect(report).toMatch(/empty 1\/6 \[\d+\]/);
-  expect(report).toMatch(/== Type 1: \d+ manuals/);
+  expect(report).toMatch(/== (Type 1|Other \(small types\)): \d+ manuals/);
   expect(report).not.toContain('search, hydraulic');
   // Neither the file names, the search word nor any manual text may appear.
   expect(report).not.toMatch(/broken\.pdf|hydraulic|pump|HP-200/i);
@@ -249,6 +251,7 @@ test('support report keeps error types but masks error words', async ({ page }) 
   });
   await page.waitForTimeout(100);
   const report = await supportReport(page);
+  expect(report).toContain('== Errors and warnings');
   expect(report).toMatch(/error: TypeError \[Words\]/);
   expect(report).toMatch(/uncaught: RangeError \[Words\]/);
   expect(report).not.toMatch(/secret|pump|pressure|HP-200/i);
