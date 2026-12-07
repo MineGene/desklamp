@@ -360,7 +360,7 @@ function optEl(h) {
   el.id = `r${h.id}`;
   const pg = document.createElement('div');
   pg.className = 'pg';
-  pg.textContent = `Page ${pageOf(h.id)}`;
+  pg.textContent = `Page ${pageOf(h.id)} · ${['', 'some words', 'all words', 'exact phrase'][h.tier]}`;
   const sn = document.createElement('div');
   sn.className = 'sn';
   fillSnippet(sn, res?.snippets[h.id]);

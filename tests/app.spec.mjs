@@ -114,7 +114,7 @@ async function search(page, q) {
 
 const topHit = (page) => page.evaluate(() => {
   const g = document.querySelector('#results .top');
-  return g ? `${g.dataset.path} p${g.querySelector('.pg')?.textContent?.replace('Page ', '')}` : 'no results';
+  return g ? `${g.dataset.path} p${g.querySelector('.pg')?.textContent?.match(/Page (\d+)/)?.[1]}` : 'no results';
 });
 
 test('every test search finds the expected page first', async ({ page }) => {
@@ -182,6 +182,7 @@ test('preview draws the page and highlights the words', async ({ page }) => {
   await ready(page);
   await search(page, 'MS28775-228');
   await expect(page.locator('#pv-head')).toContainText('HP-200 Hydraulic Pump Overhaul, page 3');
+  await expect(page.locator('#results .top .pg')).toHaveText('Page 3 · exact phrase');
   await expect(page.locator('#pv-canvas')).toBeVisible();
   await expect.poll(() => page.evaluate(() => {
     const c = document.querySelector('#pv-marks');
