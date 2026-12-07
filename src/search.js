@@ -102,14 +102,18 @@ function parseQuery(q) {
   return { slots, words: [...new Set(words)], phrase };
 }
 
+// A numbered heading line: "11.1 Compact System Replacement", "3. Removal", "2.1.4 Install".
+const HEADING = /^\d{1,2}(?:\.\d{1,2}){0,4}\.?\s+\p{Lu}[^\n]{2,90}$/u;
+
 /**
- * About 180 characters around the best match, with ranges to highlight.
+ * A short excerpt around the best match: the nearest numbered heading above it (h), then the
+ * matching line with a line of context either side (t, line breaks kept), and ranges to highlight.
  * @param {string} text @param {Query} pq
- * @returns {{t: string, m: number[][]}}
+ * @returns {{h: string, hm: number[][], t: string, m: number[][]}}
  */
 function snippet(text, pq) {
-  const flat = text.replace(/\s+/g, ' ');
-  const f = fold(flat);
+  const flat = text.replace(/[^\S\n]+/g, ' ').replace(/ ?\n[\s]*/g, '\n').trim();
+  const f = fold(flat.replace(/\n/g, ' '));
   let at = pq.phrase.includes(' ') ? f.indexOf(pq.phrase) : -1;
   if (at < 0) {
     for (const w of pq.words) {
@@ -117,11 +121,20 @@ function snippet(text, pq) {
       if (k >= 0 && (at < 0 || k < at)) at = k;
     }
   }
-  const start = Math.max(0, at < 0 ? 0 : at - 60);
-  let s = flat.slice(start, start + 180);
-  if (start > 0) s = '…' + s.slice(s.indexOf(' ') + 1);
-  if (start + 180 < flat.length) s = s.slice(0, s.lastIndexOf(' ')) + '…';
-  return { t: s, m: marks(s, pq) };
+  const lines = flat.split('\n');
+  let hitLine = 0;
+  for (let n = 0, pos = 0; n < lines.length; n++, pos += lines[n - 1].length + 1) {
+    if (pos + lines[n].length >= Math.max(at, 0)) { hitLine = n; break; }
+  }
+  let hi = -1;
+  for (let n = hitLine; n >= 0 && hitLine - n < 60; n--) if (HEADING.test(lines[n])) { hi = n; break; }
+  const from = Math.max(hi + 1, hitLine - 1);
+  let body = lines.slice(from, Math.min(lines.length, hitLine + 2)).join('\n');
+  let s = body.length > 240 ? body.slice(0, 240) : body;
+  if (s !== body) s = s.slice(0, Math.max(s.lastIndexOf(' '), 40)) + '…';
+  if (from > hi + 1) s = '…' + s;
+  const h = hi >= 0 ? lines[hi] : '';
+  return { h, hm: h ? marks(h, pq) : [], t: s, m: marks(s, pq) };
 }
 
 /** Start of w in folded text f at a word start, or -1. @param {string} f @param {string} w */
@@ -138,7 +151,7 @@ function findWord(f, w) {
  * @param {string} s @param {Query} pq @returns {number[][]}
  */
 function marks(s, pq) {
-  const f = fold(s);
+  const f = fold(s.replace(/\n/g, ' '));
   /** @type {number[][]} */
   const out = [];
   if (pq.phrase.includes(' ')) {
