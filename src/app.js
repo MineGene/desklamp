@@ -3,7 +3,10 @@
 export {};
 
 /** @typedef {{path: string, name: string, size: number, modified: number, file: () => Promise<File>}} Entry */
-/** @typedef {{id: number, path: string, name: string, title: string, size: number, modified: number, pages: number, empty: number, error?: string}} Manual */
+/**
+ * @typedef {{id: number, path: string, name: string, title: string, size: number, modified: number, pages: number, empty: number,
+ *   error?: string, rev?: string, sections?: any[][], printed?: string[]}} Manual
+ */
 /** @typedef {{id: number, tier: number, terms: string[]}} Hit */
 /** @typedef {FileSystemDirectoryHandle & {queryPermission(o: object): Promise<string>, requestPermission(o: object): Promise<string>}} Folder */
 /** @typedef {{hits: Hit[], snippets: Record<number, {t: string, m: number[][]}>, pq: Query, total: number}} Results */
@@ -259,11 +262,15 @@ async function readOne(e, w, g) {
     task = pdfjs.getDocument({ data: await (await e.file()).arrayBuffer(), worker: w, ...DOC_OPTS });
     const doc = await task.promise;
     const info = /** @type {any} */ (await doc.getMetadata().catch(() => null))?.info;
+    m.sections = await sectionsOf(doc);
+    m.printed = [];
     for (let p = 1; p <= doc.numPages && g === gen; p++) {
       const page = await doc.getPage(p);
       const tc = await page.getTextContent();
       const t = pageText(tc.items);
       if (p === 1) m.title = titleOf(tc.items, info?.Title);
+      if (p <= 2 && !m.rev) m.rev = revisionOf(t, e.name);
+      m.printed.push(printedPage(t, doc.numPages));
       page.cleanup();
       if (t.trim().length < 20) m.empty++;
       pages.push(t);
@@ -275,26 +282,84 @@ async function readOne(e, w, g) {
   }
   if (g !== gen) return;
   m.pages = pages.length;
+  // Trust printed page numbers only when most pages show them with the same total.
+  const totals = (m.printed || []).map((x) => x.split(' of ')[1]).filter(Boolean);
+  const total = totals.sort((a, b) => totals.filter((t) => t === b).length - totals.filter((t) => t === a).length)[0];
+  if (total && totals.filter((t) => t === total).length >= Math.max(2, m.pages / 2)) {
+    m.printed = (m.printed || []).map((x) => (x.endsWith(` of ${total}`) ? x : ''));
+  } else delete m.printed;
   await call('add', { manual: m, pages });
   remember(m);
 }
 
 /**
  * A friendly name from the first page: the text set clearly larger than the rest (a heading),
- * else the PDF's own title if it looks like a real one, else '' (the file name is used).
+ * skipping a short banner above it, else the PDF's own title if it looks like a real one,
+ * else '' (the file name is used).
  * @param {any[]} items @param {unknown} meta
  */
 function titleOf(items, meta) {
-  const runs = items.filter((i) => i.str?.trim()).map((i) => ({ s: i.str.trim(), h: Math.hypot(i.transform[2], i.transform[3]) }));
+  const runs = items.filter((i) => i.str?.trim()).map((i) => ({ s: i.str.trim(), h: Math.round(Math.hypot(i.transform[2], i.transform[3])) }));
   const sizes = runs.map((r) => r.h).sort((a, b) => a - b);
-  const typical = sizes[Math.floor(sizes.length / 2)] || 0;
-  const max = sizes.at(-1) || 0;
-  if (max > typical * 1.25) {
-    const t = runs.filter((r) => r.h >= max * 0.85 && /\p{L}{2}/u.test(r.s)).map((r) => r.s).join(' ').replace(/\s+/g, ' ').trim();
-    if (t.length > 3) return t.slice(0, 120);
-  }
+  const typical = sizes[Math.floor(sizes.length / 10)] || 0; // body text: near the small end
+  const groups = [...new Set(sizes)].filter((h) => h > typical * 1.25).sort((a, b) => b - a)
+    .map((h) => runs.filter((r) => r.h === h).map((r) => r.s).join(' ').replace(/\s+/g, ' ').trim())
+    .filter((t) => /\p{L}{2}/u.test(t) && !/^(confidential|restricted|proprietary)\b/i.test(t));
+  const words = (/** @type {string} */ t) => t.split(' ').length;
+  const t = groups.length > 1 && words(groups[0]) <= 3 ? groups[1] : groups[0];
+  if (t && t.length > 3) return t.slice(0, 120);
   const m = typeof meta === 'string' ? meta.trim() : '';
   return m.length > 3 && !/^(microsoft|untitled)|\.(docx?|pdf|xlsx?)$/i.test(m) ? m.slice(0, 120) : '';
+}
+
+/**
+ * The manual's bookmarks as [page, depth, title], in page order (up to 500).
+ * @param {any} doc
+ */
+async function sectionsOf(doc) {
+  /** @type {any[][]} */
+  const out = [];
+  /** @param {any[]} items @param {number} depth */
+  const walk = async (items, depth) => {
+    for (const it of items || []) {
+      if (out.length >= 500) return;
+      try {
+        const dest = typeof it.dest === 'string' ? await doc.getDestination(it.dest) : it.dest;
+        const ref = Array.isArray(dest) ? dest[0] : null;
+        const page = ref === null ? 0 : typeof ref === 'number' ? ref + 1 : (await doc.getPageIndex(ref)) + 1;
+        if (page && it.title?.trim()) out.push([page, depth, it.title.trim().replace(/\s+/g, ' ')]);
+      } catch { /* bookmark without a usable page */ }
+      if (depth < 3) await walk(it.items, depth + 1);
+    }
+  };
+  await walk(await doc.getOutline().catch(() => null), 0);
+  return out.sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * The revision, from the footer ("<document number> B 1/5") or a "Revision"/"Version" label.
+ * @param {string} text @param {string} file
+ */
+function revisionOf(text, file) {
+  const code = file.replace(/\.pdf$/i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const foot = text.match(new RegExp(`${code}\\s+([A-Z0-9]{1,3})\\s+\\d+\\s*/\\s*\\d+`));
+  const value = '([A-Z]{1,2}\\d{0,2}|\\d{1,3}(?:\\.\\d{1,2})?)\\b';
+  const label = text.match(new RegExp(`\\b(?:rev|revision)\\b\\s*(?:no\\.?|number)?\\s*[:.]?\\s*${value}`, 'i')) ||
+    text.match(new RegExp(`\\b(?:version|issue)\\s*(?:no\\.?|number)?\\s*:\\s*${value}`, 'i'));
+  return (foot?.[1] || label?.[1] || '').toUpperCase();
+}
+
+/**
+ * The page number printed on the page ("3 of 10", "3/10"), if it fits the manual's length.
+ * @param {string} text @param {number} pages
+ */
+function printedPage(text, pages) {
+  const ends = `${text.slice(0, 300)}\n${text.slice(-400)}`;
+  for (const m of ends.matchAll(/\b(?:page\s*)?(\d{1,4})\s*(?:of|\/)\s*(\d{1,4})\b/gi)) {
+    const x = Number(m[1]), y = Number(m[2]);
+    if (x >= 1 && x <= y && Math.abs(y - pages) <= Math.max(5, pages * 0.2)) return `${x} of ${y}`;
+  }
+  return '';
 }
 
 /** Page text, with spaces where the PDF leaves gaps and line breaks where lines end. @param {any[]} items */
@@ -361,7 +426,11 @@ function optEl(h) {
   el.id = `r${h.id}`;
   const pg = document.createElement('div');
   pg.className = 'pg';
-  pg.textContent = `Page ${pageOf(h.id)} · ${['', 'some words', 'all words', 'exact phrase'][h.tier]}`;
+  const m = byId.get(manualOf(h.id));
+  const n = pageOf(h.id);
+  const printed = m?.printed?.[n - 1];
+  const section = sectionAt(m?.sections, n);
+  pg.textContent = [`Page ${n}${printed ? ` (printed ${printed})` : ''}`, section, ['', 'some words', 'all words', 'exact phrase'][h.tier]].filter(Boolean).join(' · ');
   const sn = document.createElement('div');
   sn.className = 'sn';
   fillSnippet(sn, res?.snippets[h.id]);
@@ -390,7 +459,7 @@ function groupEl(m, label) {
   if (m) {
     g.dataset.path = m.path;
     const s = document.createElement('small');
-    s.textContent = `  ${m.path}`;
+    s.textContent = `  ${m.path.replace(/\.pdf$/i, '')}${m.rev ? ` · Rev ${m.rev}` : ''}`;
     h2.append(s);
   }
   g.append(h2);

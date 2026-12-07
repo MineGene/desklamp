@@ -7,14 +7,14 @@ const Index = MiniSearch;
 
 const db = openDb();
 const OPTIONS = {
-  fields: ['title', 'text'],
+  fields: ['title', 'section', 'text'],
   idField: 'id',
   tokenize: indexTokens,
   processTerm: (/** @type {string} */ t) => t,
   searchOptions: { tokenize: (/** @type {string} */ s) => [s], processTerm: (/** @type {string} */ t) => t },
 };
 // Bump when a release changes how text is indexed; older saved indexes are then rebuilt.
-const FORMAT = 1;
+const FORMAT = 2;
 let ms = new Index(OPTIONS);
 let dirty = false;
 /** @type {Map<number, number>} manual id -> times opened */
@@ -65,7 +65,7 @@ const handlers = {
       t.objectStore('manuals').put(manual, manual.path);
     });
     const title = `${titles[manual.path] || ''} ${manual.title} ${manual.name}`;
-    ms.addAll(pages.map((text, i) => ({ id: manual.id * PAGE_ID + i + 1, title, text })));
+    ms.addAll(pages.map((text, i) => ({ id: manual.id * PAGE_ID + i + 1, title, section: sectionAt(manual.sections, i + 1), text })));
     dirty = true;
   },
 
@@ -184,7 +184,7 @@ const handlers = {
       const res = ms.search(slot, {
         prefix: (/** @type {string} */ term) => i === last && typingLast && term.length >= 2,
         fuzzy: (/** @type {string} */ term) => (/\d/.test(term) ? false : term.length >= 7 ? 2 : term.length >= 5 ? 1 : false),
-        boost: { title: 3 },
+        boost: { title: 3, section: 2 },
       });
       for (const r of res) {
         let a = acc.get(r.id);
@@ -207,19 +207,22 @@ const handlers = {
     list.sort((a, b) => b.tier - a.tier || b.score - a.score);
     // Rank whole manuals: their best page's match type, then the strength of their best pages
     // together, so a manual that covers the subject throughout beats one stray page.
-    // Pages count for more the better they match: an exact phrase outweighs all words, which
-    // outweighs some words, but several well-matching pages can beat one stray exact phrase.
-    /** @type {Map<number, {score: number, n: number}>} */
+    // Rank whole manuals: first by their best match type (exact phrase, all words, some words),
+    // then by how many strong pages they have of that type, so a manual that covers the subject
+    // throughout beats one with a single passing mention.
+    /** @type {Map<number, {tier: number, score: number, n: number}>} */
     const man = new Map();
     for (const h of list) {
       const id = Math.floor(h.id / PAGE_ID);
-      const m = man.get(id) || { score: 0, n: 0 };
-      if (m.n < 5) m.score += ([0, 1, 3, 4][h.tier] * h.score) / (m.n + 1);
-      m.n++;
+      const m = man.get(id) || { tier: h.tier, score: 0, n: 0 };
+      if (h.tier === m.tier && m.n < 5) m.score += h.score / ++m.n;
       man.set(id, m);
     }
-    const rank = (/** @type {{id: number}} */ h) => /** @type {{score: number}} */ (man.get(Math.floor(h.id / PAGE_ID))).score;
-    list.sort((a, b) => rank(b) - rank(a) || Math.floor(a.id / PAGE_ID) - Math.floor(b.id / PAGE_ID) || b.tier - a.tier || b.score - a.score);
+    const rank = (/** @type {{id: number}} */ h) => /** @type {{tier: number, score: number}} */ (man.get(Math.floor(h.id / PAGE_ID)));
+    list.sort((a, b) => {
+      const ma = rank(a), mb = rank(b);
+      return mb.tier - ma.tier || mb.score - ma.score || Math.floor(a.id / PAGE_ID) - Math.floor(b.id / PAGE_ID) || b.tier - a.tier || b.score - a.score;
+    });
     const hits = list.slice(0, limit).map((h) => ({ id: h.id, tier: h.tier, terms: [...h.terms] }));
     // Snippets for what the page shows first: up to 3 pages for each of the first 40 manuals.
     /** @type {Map<number, number>} */

@@ -3,21 +3,39 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /**
- * A minimal PDF: each page is lines of Helvetica text; a line starting "# " is a large heading.
- * @param {string[][]} pages @param {string} title @returns {Buffer}
+ * A minimal PDF: each page is lines of Helvetica text. A line starting "# " is a 20 pt heading,
+ * "#26 " a 26 pt one. Bookmarks are [title, page, depth].
+ * @param {string[][]} pages @param {string} title @param {[string, number, number][]} [bookmarks] @returns {Buffer}
  */
-export function makePdf(pages, title) {
+export function makePdf(pages, title, bookmarks = []) {
   const esc = (/** @type {string} */ s) => s.replace(/[\\()]/g, (c) => `\\${c}`);
   const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>'];
   const kids = [];
   for (const lines of pages) {
-    const line = (/** @type {string} */ l) => (l.startsWith('# ') ? `/F1 20 Tf (${esc(l.slice(2))}) Tj T* /F1 11 Tf` : `(${esc(l)}) Tj T*`);
+    const line = (/** @type {string} */ l) => {
+      const h = l.match(/^#(\d*) /);
+      return h ? `/F1 ${h[1] || 20} Tf (${esc(l.slice(h[0].length))}) Tj T* /F1 11 Tf` : `(${esc(l)}) Tj T*`;
+    };
     const body = `BT /F1 11 Tf 22 TL 50 790 Td ${lines.map(line).join(' ')} ET`;
     objs.push(`<< /Length ${Buffer.byteLength(body, 'latin1')} >>\nstream\n${body}\nendstream`);
     objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${objs.length} 0 R >>`);
     kids.push(`${objs.length} 0 R`);
   }
   objs[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`;
+  if (bookmarks.length) {
+    // Top-level bookmarks with their children nested under the nearest shallower one.
+    const root = objs.push('') ;
+    const ids = bookmarks.map((_, i) => root + 1 + i);
+    const parentOf = bookmarks.map((b, i) => { for (let j = i - 1; j >= 0; j--) if (bookmarks[j][2] < b[2]) return ids[j]; return root; });
+    const kidsOf = (/** @type {number} */ p) => ids.filter((_, i) => parentOf[i] === p);
+    bookmarks.forEach(([t, page], i) => {
+      const sib = kidsOf(parentOf[i]), k = sib.indexOf(ids[i]), mine = kidsOf(ids[i]);
+      objs.push(`<< /Title (${esc(t)}) /Parent ${parentOf[i]} 0 R /Dest [${kids[page - 1]} /Fit]${k > 0 ? ` /Prev ${sib[k - 1]} 0 R` : ''}${k < sib.length - 1 ? ` /Next ${sib[k + 1]} 0 R` : ''}${mine.length ? ` /First ${mine[0]} 0 R /Last ${mine.at(-1)} 0 R /Count ${mine.length}` : ''} >>`);
+    });
+    const top = kidsOf(root);
+    objs[root - 1] = `<< /Type /Outlines /First ${top[0]} 0 R /Last ${top.at(-1)} 0 R /Count ${top.length} >>`;
+    objs[0] = `<< /Type /Catalog /Pages 2 0 R /Outlines ${root} 0 R >>`;
+  }
   objs.push(`<< /Title (${esc(title)}) >>`);
   let out = '%PDF-1.4\n';
   const at = objs.map((o, i) => {
@@ -31,7 +49,7 @@ export function makePdf(pages, title) {
   return Buffer.from(out, 'latin1');
 }
 
-/** @type {Record<string, {title: string, pages: string[][]} | string>} */
+/** @type {Record<string, {title: string, pages: string[][], bookmarks?: [string, number, number][]} | string>} */
 export const MANUALS = {
   'Hydraulic Pump HP-200.pdf': {
     title: 'HP-200 Hydraulic Pump Overhaul',
@@ -63,7 +81,7 @@ export const MANUALS = {
     pages: [
       ['Check Valve Assembly'],
       ['Spring P/N 77-3300: inspect for wear.'],
-      ['Seat lapping procedure.', 'Compact system replacement is not covered here.'],
+      ['Seat lapping procedure.', 'The compact seat is not covered here.'],
       ['Hydraulic valve test at rated flow.'],
     ],
   },
@@ -85,11 +103,12 @@ export const MANUALS = {
   'DOC-25-MA-0101.pdf': {
     title: '',
     pages: [
-      ['# Complete Toilet Module', 'Component maintenance manual'],
-      ['Compact system description', 'The compact system flushes with a vacuum.'],
-      ['Compact system removal', 'Disconnect the compact system from the waste line.'],
-      ['Compact system installation', 'Install the compact system and test the flush.'],
+      ['#26 XY MU', '# Component Maintenance Manual', '# Complete Toilet Module', 'Document No. DOC-25-MA-0101', 'DOC-25-MA-0101 B 1/4'],
+      ['Compact system description', 'The compact system flushes with a vacuum.', 'DOC-25-MA-0101 B 2/4'],
+      ['Compact system removal', 'Disconnect the compact system from the waste line.', 'DOC-25-MA-0101 B 3/4'],
+      ['Compact system installation', 'Install the compact system and test the flush.', 'DOC-25-MA-0101 B 4/4'],
     ],
+    bookmarks: [['1 Description', 2, 0], ['2 Maintenance', 3, 0], ['2.1 Removal', 3, 1], ['2.2 Installation', 4, 1]],
   },
   'broken.pdf': 'this is not a PDF',
 };
@@ -99,6 +118,6 @@ export function writeManuals(dir, set = MANUALS) {
   for (const [path, m] of Object.entries(set)) {
     const file = join(dir, path);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, typeof m === 'string' ? m : makePdf(m.pages, m.title));
+    writeFileSync(file, typeof m === 'string' ? m : makePdf(m.pages, m.title, m.bookmarks));
   }
 }

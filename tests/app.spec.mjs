@@ -247,15 +247,24 @@ test('shows the name from the first page, and a name you give it is kept and sea
   await ready(page);
   await search(page, 'accumulator servicing');
   expect(await topHit(page)).toBe('DOC-11-MA-0008.pdf p1');
-  await expect(page.locator('#results .top h2')).toHaveText('Hydraulic Accumulator Servicing  DOC-11-MA-0008.pdf');
+  await expect(page.locator('#results .top h2')).toHaveText('Hydraulic Accumulator Servicing  DOC-11-MA-0008');
   await search(page, 'nitrogen');
   page.once('dialog', (d) => d.accept('Accumulator precharge card'));
   await page.keyboard.press('F2');
-  await expect(page.locator('#results .top h2')).toHaveText('Accumulator precharge card  DOC-11-MA-0008.pdf');
+  await expect(page.locator('#results .top h2')).toHaveText('Accumulator precharge card  DOC-11-MA-0008');
   await search(page, 'precharge card');
   expect(await topHit(page)).toMatch(/^DOC-11-MA-0008\.pdf p/);
   await page.reload();
   await expect(page.locator('#count')).toContainText(`${READABLE} manuals`);
   await search(page, 'nitrogen');
-  await expect(page.locator('#results .top h2')).toHaveText('Accumulator precharge card  DOC-11-MA-0008.pdf');
+  await expect(page.locator('#results .top h2')).toHaveText('Accumulator precharge card  DOC-11-MA-0008');
+});
+
+test('shows section, revision and printed page, and finds pages by section', async ({ page }) => {
+  await ready(page);
+  await search(page, 'compact system removal');
+  await expect(page.locator('#results .top h2')).toHaveText('Component Maintenance Manual Complete Toilet Module  DOC-25-MA-0101 · Rev B');
+  await expect(page.locator('#results .top .pg')).toHaveText('Page 3 (printed 3 of 4) · 2 Maintenance › 2.1 Removal · exact phrase');
+  await search(page, 'toilet installation');
+  expect(await topHit(page)).toBe('DOC-25-MA-0101.pdf p4');
 });

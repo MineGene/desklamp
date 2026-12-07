@@ -158,3 +158,19 @@ function marks(s, pq) {
   out.sort((a, b) => a[0] - b[0]);
   return out.filter((r, i) => i === 0 || r[0] >= out[i - 1][1]);
 }
+
+/**
+ * The section a page is in, from the manual's bookmarks, e.g. "3 Cab Doors › 3.4 Removal".
+ * @param {number[][]|undefined} sections [page, depth] pairs with titles: [page, depth, title]
+ * @param {number} page
+ */
+function sectionAt(sections, page) {
+  /** @type {string[]} */
+  const path = [];
+  for (const [p, depth, title] of /** @type {any[][]} */ (sections || [])) {
+    if (p > page) break;
+    path.length = depth;
+    path[depth] = title;
+  }
+  return path.filter(Boolean).join(' › ');
+}
