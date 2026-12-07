@@ -236,7 +236,7 @@ test('support report has debug info, state, problems and the library profile, wi
   expect(report).toMatch(/search, \d+ matching pages/);
   expect(report).toMatch(/ERROR could not be read/);
   expect(report).toMatch(/empty 1\/6 \[\d+\]/);
-  expect(report).toMatch(/== (Type 1|Other \(small types\)): \d+ manuals/);
+  expect(report).toMatch(/== (Type 1|Other \(remaining types\)): \d+ manuals/);
   expect(report).not.toContain('search, hydraulic');
   // Neither the file names, the search word nor any manual text may appear.
   expect(report).not.toMatch(/broken\.pdf|hydraulic|pump|HP-200/i);

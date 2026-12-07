@@ -994,8 +994,11 @@ function common(values, n = 5) {
   return [...c].sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k} ×${v}`).join('; ') || 'none';
 }
 
-/** Document types with fewer manuals than this are merged into one "Other" group in the profile. */
+/** Document types with fewer manuals than this are merged into one "Other" group in the profile (as are all but the biggest few types). */
 const MIN_TYPE_SIZE = 5;
+
+/** Most document types profiled on their own; the rest join "Other". */
+const MAX_TYPES = 3;
 
 /** How many patterns are listed per category in the profile. */
 const TOP_PATTERNS = 3;
@@ -1016,11 +1019,12 @@ function profileLines() {
     const k = autoType(m) || '(no type code)';
     byType.set(k, [...(byType.get(k) || []), m]);
   }
-  const big = [...byType.values()].filter((g) => g.length >= MIN_TYPE_SIZE).sort((a, b) => b.length - a.length);
-  const other = [...byType.values()].filter((g) => g.length < MIN_TYPE_SIZE).flat();
+  const sorted = [...byType.values()].sort((a, b) => b.length - a.length);
+  const big = sorted.filter((g) => g.length >= MIN_TYPE_SIZE).slice(0, MAX_TYPES);
+  const other = sorted.filter((g) => !big.includes(g)).flat();
   /** @type {[string, Manual[]][]} */
   const groups = big.map((g, i) => [`Type ${i + 1}`, g]);
-  if (other.length) groups.push(['Other (small types)', other]);
+  if (other.length) groups.push(['Other (remaining types)', other]);
   const lines = [
     'Words, names and codes are replaced by placeholders: [n] number, [CODE] letters+digits, [LETTER] one capital, [CAPS] [Word] [Words] words. Types are numbered by size.',
   ];
@@ -1087,7 +1091,7 @@ async function supportReport() {
     ...section('Timings', timingLines().filter((l) => l !== 'none yet')),
     ...section(`Errors and warnings (${consoleLog.length}, newest last)`, consoleLog.length ? consoleLines() : []),
     ...section('Recent actions', trailLines().filter((l) => l !== 'none').slice(-RECENT_ACTIONS)),
-    ...section(`Problems (${problemManuals().length})`, probs.length ? ['empty = pages with almost no text; bm = bookmarks, hd = detected headings; size = body/largest text on page 1; printed = pages with a page number', ...probs] : []),
+    ...section(`Problems (${problemManuals().length})`, probs),
     ...section('Library profile', profileLines()),
   ].join('\n');
 }
