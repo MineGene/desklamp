@@ -101,19 +101,20 @@ const granted = async (d, mode) => !!d && (await d.queryPermission({ mode })) ==
 
 /** Loads the shared index if another PC saved a newer one, then checks the manuals folder. */
 let pulling = Promise.resolve(false);
-async function pullIndex() {
-  pulling = loadShared();
+/** @param {boolean} [always] load even if this PC already has that version */
+async function pullIndex(always = false) {
+  pulling = loadShared(always); // set before any wait, so a manuals check started meanwhile waits for it
   if (!(await pulling)) return;
   if (await granted(folder, 'read')) connect();
   else if (files.size) sync([...files.values()]);
 }
 
-/** @returns {Promise<boolean>} whether a newer index was loaded */
-async function loadShared() {
+/** @param {boolean} always @returns {Promise<boolean>} whether a newer index was loaded */
+async function loadShared(always) {
   if (!(await granted(dataDir, 'readwrite'))) return false;
   /** @type {File} */ let f;
   try { f = await (await /** @type {Folder} */ (dataDir).getFileHandle(DATA_FILE)).getFile(); } catch { await pushIndex(); return false; }
-  if (f.lastModified <= ((await kvGet('syncedAt')) || 0)) return false;
+  if (!always && f.lastModified <= ((await kvGet('syncedAt')) || 0)) return false;
   gen++;
   reading = null;
   $('progress').textContent = 'Loading the index from OneDrive…';
@@ -186,10 +187,10 @@ async function useFolder(h) {
 /** @param {Folder} h */
 async function useDataFolder(h) {
   dataDir = h;
-  await keep('dataDir', h);
+  const loading = pullIndex(true);
   $('data-done').hidden = false;
-  await kvPut('syncedAt', 0);
-  await pullIndex();
+  await keep('dataDir', h);
+  await loading;
 }
 
 /** Brings the index up to date with the folder: read new or changed manuals, drop deleted ones. @param {Entry[]} entries */
