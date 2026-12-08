@@ -462,8 +462,16 @@ test('a read-only DeskLamp folder opens in viewer mode: searches at once, writes
   // Corrections are off, and nothing is written to the shared folder.
   await viewer.keyboard.press('F2');
   await expect(viewer.locator('#edit')).not.toHaveAttribute('open', '');
-  for (const id of ['#data', '#change', '#copy-support', '#reindex']) await expect(viewer.locator(id)).toBeHidden();
+  for (const id of ['#data', '#copy-support', '#reindex']) await expect(viewer.locator(id)).toBeHidden();
   await expect(viewer.locator('#setup')).toBeHidden();
+  // Connect manuals only maps the owner's folders to this PC: no adding or removing.
+  await expect(viewer.locator('#change')).toHaveText('Connect manuals');
+  await viewer.locator('#change').click();
+  await expect(viewer.locator('#folders-list li')).toHaveCount(1);
+  await expect(viewer.locator('#folders-list li')).toContainText('Choose this folder on this PC');
+  await expect(viewer.locator('#add-folder')).toBeHidden();
+  await expect(viewer.locator('#folders-list').getByRole('button', { name: /^Remove/ })).toHaveCount(0);
+  await viewer.keyboard.press('Escape');
   // Opening a result asks for the manuals folder, then shows the page.
   await viewer.locator('#q').press('Enter');
   await expect.poll(() => viewer.evaluate(() => window.opened.length)).toBe(1);

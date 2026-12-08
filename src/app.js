@@ -163,8 +163,8 @@ function applyViewer() {
   $('viewer-note').hidden = !viewer;
   $('add-folder').hidden = viewer;
   $('folders-viewer').hidden = !viewer;
-  // A viewer has nothing to set up: the only way to connect manuals is the prompt in the preview.
-  for (const id of ['data', 'change', 'copy-support']) $(id).hidden = viewer;
+  // A viewer has nothing to set up except connecting the owner's manuals folders to its own copies (Connect manuals).
+  for (const id of ['data', 'copy-support']) $(id).hidden = viewer;
   if (viewer) { $('recheck-wrap').hidden = true; $('setup').hidden = true; }
   showFolders();
 }
@@ -1220,7 +1220,8 @@ async function showFolders() {
   }
   ul.replaceChildren(...rows);
   $('folders-empty').hidden = rows.length > 0;
-  $('change').textContent = sourceIds().length > 1 ? `Manuals folders (${sourceIds().length})` : 'Manuals folders';
+  if (viewer) $('change').textContent = 'Connect manuals';
+  else $('change').textContent = sourceIds().length > 1 ? `Manuals folders (${sourceIds().length})` : 'Manuals folders';
 }
 $('change').onclick = () => { showFolders(); $('folders').showModal(); };
 
