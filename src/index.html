@@ -20,7 +20,7 @@
     <ol>
       <li><b>DeskLamp's folder</b>, the OneDrive folder this page is in. The index is kept there, so other PCs are ready in seconds.
         <br><button id="pick-data" class="accent">Choose DeskLamp's folder</button> <span id="data-done" hidden>✓</span></li>
-      <li><b>Manuals folder.</b> New or changed manuals are read in the background; you can search meanwhile.
+      <li><b>Manuals folder.</b> New or changed manuals are read in the background; you can search meanwhile. You can add more folders later with Manuals folders.
         <br><button id="pick" class="accent">Choose manuals folder</button>
         <label id="pick-old-wrap">or the older way, which asks every visit: <input id="pick-old" type="file" webkitdirectory></label></li>
     </ol>
@@ -44,7 +44,7 @@
   <label id="recheck-wrap" hidden>Check folder <input id="recheck" type="file" webkitdirectory></label>
   <button id="changes-open" hidden>What changed</button>
   <button id="data">DeskLamp folder</button>
-  <button id="change">Manuals folder</button>
+  <button id="change">Manuals folders</button>
   <button id="reindex">Reindex</button>
   <span id="version" title="Version and build date">/*VERSION*/</span>
   <button id="copy-support" title="Saves a report for troubleshooting to desklamp-support-report.txt in the DeskLamp folder, or copies it if that folder is not available: browser, timings, recent errors, problem manuals and how the library is laid out. Words, names and search terms are replaced by placeholders, so it is safe to paste into a chat.">Save support report</button>
@@ -59,6 +59,15 @@
     <label id="edit-typename-wrap">Plain name for all <b id="edit-typename-code"></b> documents <input id="edit-typename"></label>
     <p class="hint">Leave a field empty to use what DeskLamp found in the manual. Saved for every PC.</p>
     <menu><button value="save" class="accent">Save</button> <button value="cancel">Cancel</button></menu>
+  </form>
+</dialog>
+<dialog id="folders" aria-labelledby="folders-h">
+  <form method="dialog">
+    <h2 id="folders-h">Manuals folders</h2>
+    <p class="hint">Search covers every folder below. Folders can be on this PC or synced by OneDrive. For a SharePoint library, use "Add shortcut to OneDrive" on the library, then add that folder here. DeskLamp never connects to the internet, so it cannot read a web link.</p>
+    <p id="folders-empty" class="hint">No folders yet.</p>
+    <ul id="folders-list"></ul>
+    <menu><button type="button" id="add-folder">Add folder</button> <button value="close" class="accent">Close</button></menu>
   </form>
 </dialog>
 <dialog id="changes" aria-labelledby="changes-h">

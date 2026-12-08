@@ -30,9 +30,11 @@ const manualOf = (/** @type {number} */ id) => Math.floor(id / PAGE_ID);
 let indexFormat = 0; // version of the saved index layout
 /**
  * Your corrections (by file path) and plain names for document types, shared with other PCs.
- * @type {{fixes: Record<string, {title?: string, rev?: string, type?: string}>, typeNames: Record<string, string>}}
+ * sources: names of the manuals folders, shared so every PC lists the same ones (see Folders below).
+ * @type {{fixes: Record<string, {title?: string, rev?: string, type?: string}>, typeNames: Record<string, string>, sources?: string[]}}
  */
 let settings = { fixes: {}, typeNames: {} };
+/** @typedef {typeof settings & {sources?: string[]}} Settings */
 const fixOf = (/** @type {Manual} */ m) => settings.fixes[m.path] || {};
 /** A manual's friendly name: your name for it, else the heading on its first page, else its file name. */
 const display = (/** @type {Manual} */ m) => fixOf(m).title || m.title || m.name.replace(/\.pdf$/i, '');
@@ -66,7 +68,7 @@ const call = (type, args = {}) => new Promise((resolve, reject) => {
 /** @type {Map<string, Manual>} */ const manuals = new Map();
 /** @type {Map<number, Manual>} */ const byId = new Map();
 /** @type {Map<string, Entry>} */ let files = new Map();
-/** @type {Folder|null} */ let folder = null;
+/** The manuals folders chosen on this PC, by source name. @type {Map<string, Folder>} */ let folders = new Map();
 let nextId = 1;
 let gen = 0; // bumped by Reindex so older reading stops
 /** @type {{done: number, total: number, bytes: number, totalBytes: number, start: number}|null} */
@@ -76,6 +78,16 @@ let reading = null;
 let selected = 0;
 /** @type {Set<number>} */ const expanded = new Set();
 let typeFilter = '*';
+
+// A source is one manuals folder. Its name is shared between PCs; the folder itself is chosen on each PC.
+// A manual's path is "name:folder/file.pdf" (names can't hold ":" and file names can't on Windows), or
+// just "folder/file.pdf" for the first source, so indexes made before there were sources keep working.
+const sourceIds = () => settings.sources || [''];
+const sourceOf = (/** @type {string} */ path) => { const i = path.indexOf(':'); return i < 0 ? '' : path.slice(0, i); };
+const inSource = (/** @type {string} */ id, /** @type {string} */ rel) => (id ? `${id}:${rel}` : rel);
+const sourceLabel = (/** @type {string} */ id) => id || folders.get('')?.name || 'Main folder';
+/** A readable path: "Source › folder/file". @param {string} path */
+const shownPath = (path) => { const id = sourceOf(path); return id ? `${id} › ${path.slice(id.length + 1)}` : path; };
 
 const remember = (/** @type {Manual} */ m) => { manuals.set(m.path, m); byId.set(m.id, m); nextId = Math.max(nextId, m.id + 1); };
 
@@ -92,20 +104,21 @@ async function listFolder(dir, path = '', out = []) {
   return out;
 }
 
-/** Files from the older folder picker, which asks on every visit. @param {FileList} list @returns {Entry[]} */
-const listPicked = (list) => [...list].filter((f) => /\.pdf$/i.test(f.name)).map((f) => ({
-  path: f.webkitRelativePath.split('/').slice(1).join('/') || f.name, name: f.name, size: f.size, modified: f.lastModified, file: async () => f,
+/** Files from the older folder picker, which asks on every visit. @param {FileList} list @param {string} id @returns {Entry[]} */
+const listPicked = (list, id) => [...list].filter((f) => /\.pdf$/i.test(f.name)).map((f) => ({
+  path: inSource(id, f.webkitRelativePath.split('/').slice(1).join('/') || f.name), name: f.name, size: f.size, modified: f.lastModified, file: async () => f,
 }));
 
 /** A manual's file, asking to reconnect the folder if needed (call from a click or key). @param {Manual} m */
 async function fileOf(m) {
   const e = files.get(m.path);
   if (e) return e.file();
-  if (!folder) { showNote('Choose the folder again to open manuals.'); return null; }
-  if ((await folder.requestPermission({ mode: 'read' })) !== 'granted') return null;
-  connect();
-  /** @type {any} */ let h = folder;
-  const parts = m.path.split('/');
+  const id = sourceOf(m.path), root = folders.get(id);
+  if (!root) { showNote(`Choose the folder "${sourceLabel(id)}" on this PC (Folders) to open this manual.`); return null; }
+  if ((await root.requestPermission({ mode: 'read' })) !== 'granted') return null;
+  connect(id);
+  /** @type {any} */ let h = root;
+  const parts = m.path.slice(id ? id.length + 1 : 0).split('/');
   for (const p of parts.slice(0, -1)) h = await h.getDirectoryHandle(p);
   return (await h.getFileHandle(parts.at(-1))).getFile();
 }
@@ -126,8 +139,7 @@ let pulling = Promise.resolve(false);
 async function pullIndex(always = false) {
   pulling = loadShared(always); // set before any wait, so a manuals check started meanwhile waits for it
   if (!(await pulling)) return;
-  if (await granted(folder, 'read')) connect();
-  else if (files.size) sync([...files.values()]);
+  if (!(await connect()) && files.size) sync([...files.values()], [...new Set([...files.keys()].map(sourceOf))]);
 }
 
 /** @param {boolean} always @returns {Promise<boolean>} whether a newer index was loaded */
@@ -146,6 +158,7 @@ async function loadShared(always) {
     byId.clear();
     nextId = 1;
     list.forEach(remember);
+    for (const path of files.keys()) if (!sourceIds().includes(sourceOf(path))) files.delete(path); // a folder removed on another PC
     await kvPut('syncedAt', f.lastModified);
   }
   showStatus();
@@ -172,16 +185,19 @@ async function pushIndex() {
  */
 /** @type {Set<Folder>} */ const declined = new Set();
 async function askNext() {
-  // Ask for every folder still waiting together, so one click covers both.
+  // Ask for every folder still waiting together, so one click covers all of them.
+  /** @type {[Folder, 'read'|'readwrite', string|null][]} */
+  const all = [...folders].filter(([id]) => sourceIds().includes(id)).map(([id, d]) => [d, 'read', id]);
+  if (dataDir) all.unshift([dataDir, 'readwrite', null]);
   const waiting = [];
-  for (const [d, mode] of /** @type {[Folder|null, 'read'|'readwrite'][]} */ ([[dataDir, 'readwrite'], [folder, 'read']])) {
-    if (d && !declined.has(d) && !(await granted(d, mode))) waiting.push(d.requestPermission({ mode }).then((r) => [d, r]));
+  for (const [d, mode, id] of all) {
+    if (!declined.has(d) && !(await granted(d, mode))) waiting.push(d.requestPermission({ mode }).then((r) => /** @type {const} */ ([d, r, id])));
   }
-  for (const [d, r] of /** @type {[Folder, string][]} */ (await Promise.all(waiting))) {
-    trail(`${d === dataDir ? 'DeskLamp' : 'manuals'} folder access ${r}`);
+  for (const [d, r, id] of await Promise.all(waiting)) {
+    trail(`${id === null ? 'DeskLamp' : 'manuals'} folder access ${r}`);
     if (r !== 'granted') declined.add(d);
-    else if (d === dataDir) await pullIndex();
-    else connect();
+    else if (id === null) await pullIndex();
+    else connect(id);
   }
   await showAccess();
 }
@@ -196,28 +212,84 @@ async function findSub(dir, re) {
 
 /** Shows the Allow button while a folder still needs permission. */
 async function showAccess() {
-  $('reconnect').hidden = !((dataDir && !(await granted(dataDir, 'readwrite'))) || (folder && !(await granted(folder, 'read'))));
+  let waiting = !!dataDir && !(await granted(dataDir, 'readwrite'));
+  for (const id of sourceIds()) { const d = folders.get(id); if (d && !(await granted(d, 'read'))) waiting = true; }
+  $('reconnect').hidden = !waiting;
 }
 
-async function connect() {
-  if (!folder) return;
+/**
+ * Checks the folders that are allowed now for new, changed or deleted manuals, one after another.
+ * @param {string} [only] just this source @returns {Promise<boolean>} whether any folder could be read
+ */
+async function connect(only) {
   await showAccess();
-  $('progress').textContent = 'Checking for new or changed manuals…';
-  await sync(await listFolder(folder));
+  let any = false;
+  for (const id of only === undefined ? sourceIds() : [only]) {
+    const d = folders.get(id);
+    if (!d || !(await granted(d, 'read'))) continue;
+    any = true;
+    $('progress').textContent = 'Checking for new or changed manuals…';
+    await sync(await listFolder(d).then((l) => l.map((e) => ({ ...e, path: inSource(id, e.path) }))), [id]);
+  }
+  return any;
 }
 
-/** Remembers a folder handle for next time; skipped quietly where it can't be stored. @param {string} k @param {any} h */
-const keep = (k, h) => kvPut(k, h);
+/** Remembers the folder handles for next time; skipped quietly where they can't be stored. */
+const keepFolders = () => kvPut('folders', Object.fromEntries(folders));
 
-/** @param {Folder} h */
-async function useFolder(h) {
+/** Saves the list of folders and shares it with the other PCs. @param {string[]} ids */
+async function setSources(ids) {
+  settings = await call('setSources', { sources: ids });
+  await pushIndex();
+  showFolders();
+}
+
+/**
+ * Uses a picked folder as a source: a new one, or the folder for a source that has a name but no
+ * folder on this PC yet (for example one added on another PC). @param {Folder} h @param {string} [id]
+ */
+async function useFolder(h, id) {
+  if (id === undefined) {
+    for (const [k, f] of folders) if (await f.isSameEntry(h)) id = k;
+  }
+  if (id === undefined) {
+    if (!settings.sources && !folders.size) id = ''; // the first folder, as in earlier versions
+    else {
+      const base = h.name.replace(/[:/\\]/g, '').trim() || 'Folder';
+      let n = 1;
+      while (sourceIds().includes(n > 1 ? `${base} ${n}` : base)) n++;
+      id = n > 1 ? `${base} ${n}` : base;
+    }
+  }
   trail('manuals folder chosen');
-  if (folder && !(await folder.isSameEntry(h))) await resetAll();
-  folder = h;
-  await keep('folder', h);
+  folders.set(id, h);
+  await keepFolders();
   $('setup').hidden = true;
+  if (!sourceIds().includes(id) || !settings.sources) await setSources([...new Set([...sourceIds(), id])]);
+  else showFolders();
   if (!dataDir) { const d = await findSub(h, /desk\s*lamp/i); if (d) await useDataFolder(d); }
-  await connect();
+  await connect(id);
+}
+
+/** Takes a folder out of the list and drops its manuals from the index (the files themselves are untouched). @param {string} id */
+async function removeSource(id) {
+  trail('manuals folder removed');
+  gen++; // stop reading
+  reading = null;
+  for (const m of [...manuals.values()]) {
+    if (sourceOf(m.path) !== id) continue;
+    await call('remove', { manual: m });
+    manuals.delete(m.path);
+    byId.delete(m.id);
+  }
+  for (const path of files.keys()) if (sourceOf(path) === id) files.delete(path);
+  folders.delete(id);
+  await keepFolders();
+  await call('save');
+  await setSources(sourceIds().filter((k) => k !== id));
+  res = null;
+  showStatus();
+  refreshSoon(true);
 }
 
 /** @param {Folder} h */
@@ -228,25 +300,29 @@ async function useDataFolder(h) {
   dataDir = h;
   const loading = pullIndex(true);
   $('data-done').hidden = false;
-  await keep('dataDir', h);
+  await kvPut('dataDir', h);
   await loading;
-  if (!folder) { const m = await findSub(h, /manuals/i); if (m) await useFolder(m); }
+  if (!folders.size) { const m = await findSub(h, /manuals/i); if (m) await useFolder(m); }
 }
 
 /** Whether changes are being noted in the changelog (not during the first read of a folder). */
 let tracking = false;
 
-/** Brings the index up to date with the folder: read new or changed manuals, drop deleted ones. @param {Entry[]} entries */
-async function sync(entries) {
+/**
+ * Brings the index up to date with the given folders: read new or changed manuals, drop deleted ones.
+ * Manuals from other folders are left alone. @param {Entry[]} entries @param {string[]} [ids] the sources these files come from
+ */
+async function sync(entries, ids = sourceIds()) {
   await pulling; // a shared index being loaded may already cover these manuals
   const g = gen;
-  files = new Map(entries.map((e) => [e.path, e]));
+  for (const path of files.keys()) if (ids.includes(sourceOf(path))) files.delete(path);
+  for (const e of entries) files.set(e.path, e);
   schedulePreview();
   let changed = false;
-  trail(`checking ${entries.length} files in the manuals folder`);
+  trail(`checking ${entries.length} files in ${ids.length} manuals folder(s)`);
   tracking = manuals.size > 0; // the first full read is not a "change"
   for (const m of [...manuals.values()]) {
-    if (!files.has(m.path)) {
+    if (ids.includes(sourceOf(m.path)) && !files.has(m.path)) {
       await call('remove', { manual: m, log: tracking });
       manuals.delete(m.path);
       byId.delete(m.id);
@@ -736,7 +812,7 @@ function groupEl(m, label) {
     g.dataset.path = m.path;
     const s = document.createElement('small');
     const type = typeOf(m), rev = revOf(m);
-    s.textContent = `  ${[m.path.replace(/\.pdf$/i, ''), type && typeName(type), rev && `Rev ${rev}`].filter(Boolean).join(' · ')}`;
+    s.textContent = `  ${[shownPath(m.path).replace(/\.pdf$/i, ''), type && typeName(type), rev && `Rev ${rev}`].filter(Boolean).join(' · ')}`;
     h2.append(s);
   }
   g.append(h2);
@@ -944,7 +1020,7 @@ async function preview() {
   $('pv-head').append(rb);
   const e = files.get(m.path);
   if (!e) {
-    if (folder) showNote(`${display(m)}, page ${pageOf(h.id)}. Reconnect the folder to see the page.`, async () => { await fileOf(m); schedulePreview(); }, 'Reconnect');
+    if (folders.has(sourceOf(m.path))) showNote(`${display(m)}, page ${pageOf(h.id)}. Reconnect the folder to see the page.`, async () => { await fileOf(m); schedulePreview(); }, 'Reconnect');
     canvas.hidden = markCanvas.hidden = true;
     return;
   }
@@ -1003,6 +1079,55 @@ async function highlight(page, vp, dpr, h) {
     for (const [a, b] of ranges) ctx.fillRect(t[4] + a * cw - 1, t[5] - fh * 0.95, (b - a) * cw + 2, fh * 1.25);
   }
 }
+
+// ---- Folders dialog ----
+/** Lists the manuals folders with what each needs on this PC. */
+async function showFolders() {
+  const ul = $('folders-list');
+  const rows = [];
+  for (const id of sourceIds()) {
+    const d = folders.get(id);
+    const n = [...manuals.values()].filter((m) => sourceOf(m.path) === id).length;
+    const ok = d ? await granted(d, 'read') : false;
+    const li = document.createElement('li');
+    const name = document.createElement('b');
+    name.textContent = sourceLabel(id);
+    const info = document.createElement('span');
+    info.className = 'hint';
+    info.textContent = `${n.toLocaleString()} manuals · ${d ? (ok ? 'Connected' : 'Allow access to read it') : 'Choose this folder on this PC'}`;
+    const text = document.createElement('div');
+    text.append(name, info);
+    const act = document.createElement('div');
+    const choose = document.createElement('button');
+    choose.type = 'button';
+    choose.textContent = d ? (ok ? 'Change folder' : 'Allow access') : 'Choose folder';
+    if (d && !ok) choose.classList.add('accent');
+    choose.setAttribute('aria-label', `${choose.textContent}: ${sourceLabel(id)}`);
+    choose.onclick = async () => {
+      if (d && !ok) { declined.delete(d); await askNext(); showFolders(); return; }
+      try { await useFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'manuals', mode: 'read', startIn: d || dataDir || 'documents' }), id); } catch { /* cancelled */ }
+    };
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.textContent = 'Remove';
+    rm.setAttribute('aria-label', `Remove ${sourceLabel(id)}`);
+    // Removing drops the folder's manuals from the index for every PC, so it takes a second press.
+    rm.onclick = () => {
+      if (rm.dataset.sure) { removeSource(id); return; }
+      rm.dataset.sure = '1';
+      rm.textContent = `Remove ${n} manuals from the index?`;
+      rm.setAttribute('aria-label', rm.textContent);
+      rm.onblur = () => { delete rm.dataset.sure; rm.textContent = 'Remove'; rm.setAttribute('aria-label', `Remove ${sourceLabel(id)}`); };
+    };
+    act.append(choose, rm);
+    li.append(text, act);
+    rows.push(li);
+  }
+  ul.replaceChildren(...rows);
+  $('folders-empty').hidden = rows.length > 0;
+  $('change').textContent = sourceIds().length > 1 ? `Manuals folders (${sourceIds().length})` : 'Manuals folders';
+}
+$('change').onclick = () => { showFolders(); $('folders').showModal(); };
 
 // ---- Status line ----
 function showStatus() {
@@ -1241,13 +1366,16 @@ async function stateLines() {
   const all = [...manuals.values()];
   const probs = problemManuals();
   const unreadable = all.filter((m) => m.error).length;
-  const [manualsPerm, dataPerm] = [await perm(folder, 'read'), await perm(dataDir, 'readwrite')];
-  const folders = `manuals folder ${folder ? 'chosen' : files.size ? 'picked the older way (asks every visit)' : 'not chosen'}, permission ${manualsPerm}; ` +
+  const dataPerm = await perm(dataDir, 'readwrite');
+  // Folder names are masked: only counts and permissions are reported.
+  const states = [];
+  for (const id of sourceIds()) states.push(folders.has(id) ? await perm(folders.get(id) || null, 'read') : 'not chosen on this PC');
+  const folderState = `${states.length} manuals folder(s): ${states.join(', ')}${!folders.size && files.size ? ' (picked the older way, asks every visit)' : ''}; ` +
     `DeskLamp folder ${dataDir ? 'chosen' : 'not chosen'}, permission ${dataPerm}`;
   return [
     `${all.length} manuals, ${all.reduce((s, m) => s + m.pages, 0)} pages (${files.size} files seen in folder); ${probs.length} with problems, ${unreadable} unreadable; ` +
       `${consoleLog.length} errors or warnings; ${reading ? `reading now ${reading.done} of ${reading.total}` : 'not reading'}`,
-    folders,
+    folderState,
     `index format ${indexFormat}, this PC's storage used ${mb(est?.usage)} of ${mb(est?.quota)}`,
     libraryCounts(),
   ];
@@ -1341,26 +1469,27 @@ $('q').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
     rename(o.hit);
   }
 });
-$('pick').onclick = $('change').onclick = async () => {
-  try { await useFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'manuals', mode: 'read', startIn: folder || dataDir || 'documents' })); } catch { /* cancelled */ }
+$('pick').onclick = $('add-folder').onclick = async () => {
+  try { await useFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'manuals', mode: 'read', startIn: dataDir || 'documents' })); } catch { /* cancelled */ }
 };
 for (const id of ['pick-old', 'recheck']) {
   $(id).onchange = () => {
     $('setup').hidden = true;
     $('recheck-wrap').hidden = false;
-    sync(listPicked($(id).files));
+    const first = sourceIds()[0] ?? '';
+    sync(listPicked($(id).files, first), [first]);
   };
 }
 $('pick-data').onclick = $('data').onclick = async () => {
-  try { await useDataFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'desklamp', mode: 'readwrite', startIn: dataDir || folder || 'documents' })); } catch { /* cancelled */ }
+  try { await useDataFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'desklamp', mode: 'readwrite', startIn: dataDir || [...folders.values()][0] || 'documents' })); } catch { /* cancelled */ }
 };
 $('reconnect').onclick = askNext;
 $('reindex').onclick = async () => {
   trail('reindex');
   const entries = [...files.values()];
   await resetAll();
-  if (folder && (await folder.queryPermission({ mode: 'read' })) === 'granted') connect();
-  else if (entries.length) sync(entries);
+  if (await connect()) return;
+  if (entries.length) sync(entries, [...new Set(entries.map((e) => sourceOf(e.path)))]);
   else $('setup').hidden = false;
 };
 addEventListener('resize', schedulePreview);
@@ -1374,14 +1503,15 @@ indexFormat = init.format;
 settings = init.settings; // init clears saved data first if an older, incompatible release made it
 for (const m of await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manuals').getAll())) remember(m);
 showChanges();
-folder = (await kvGet('folder')) || null;
+folders = new Map(Object.entries((await kvGet('folders')) || ((await kvGet('folder')) ? { '': await kvGet('folder') } : {})));
 dataDir = (await kvGet('dataDir')) || null;
 if (!('showDirectoryPicker' in window)) {
   for (const id of ['pick-data', 'pick', 'change', 'data']) $(id).hidden = true;
 }
-if (!folder && !manuals.size && !files.size) $('setup').hidden = false;
-else if (!folder) $('recheck-wrap').hidden = false;
+if (!folders.size && !manuals.size && !files.size) $('setup').hidden = false;
+else if (!folders.size) $('recheck-wrap').hidden = false;
 $('data-done').hidden = !dataDir;
+showFolders();
 await showAccess();
 showStatus();
 $('q').focus();
@@ -1389,4 +1519,4 @@ timed('startup until ready', performance.now());
 trail('page ready');
 if ($('q').value.trim()) runSearch(); // typed before the page was ready
 await pullIndex();
-if (await granted(folder, 'read')) connect();
+connect();
