@@ -14,7 +14,12 @@ const OPTIONS = {
   searchOptions: { tokenize: (/** @type {string} */ s) => [s], processTerm: (/** @type {string} */ t) => t },
 };
 // Bump when a release changes how text is indexed; older saved indexes are then rebuilt.
-const FORMAT = 5;
+const FORMAT = 6;
+
+/** @param {string} s @returns {Promise<ArrayBuffer>} gzip-compressed text */
+const gzip = (s) => new Response(new Blob([s]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+/** @param {ArrayBuffer|Blob} b @returns {Promise<string>} */
+const gunzip = (b) => new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
 let ms = new Index(OPTIONS);
 let dirty = false;
 /**
@@ -46,39 +51,52 @@ function discard(m) {
   }
 }
 
-/** @param {number[]} ids @returns {Promise<Map<number, string>>} */
+/**
+ * Page text is stored as one gzip block per manual (a JSON array of its pages), so it takes a
+ * fraction of the space. Page ids are manual id * PAGE_ID + page number.
+ * @param {number[]} ids @returns {Promise<Map<number, string>>}
+ */
 async function texts(ids) {
-  /** @type {Map<number, string>} */
-  const out = new Map();
-  /** @type {number[]} */
-  const need = [];
-  for (const id of ids) {
-    const c = textCache.get(id);
-    if (c === undefined) need.push(id); else out.set(id, c);
-  }
+  const need = [...new Set(ids.map((id) => Math.floor(id / PAGE_ID)))].filter((m) => !docCache.has(m));
   if (need.length) {
+    /** @type {Map<number, ArrayBuffer>} */
+    const raw = new Map();
     await tx(db, 'pages', 'readonly', (t) => {
       const s = t.objectStore('pages');
-      for (const id of need) s.get(id).onsuccess = (e) => out.set(id, /** @type {IDBRequest} */ (e.target).result ?? '');
+      for (const m of need) s.get(m).onsuccess = (e) => { const r = /** @type {IDBRequest} */ (e.target).result; if (r) raw.set(m, r); };
     });
-    for (const id of need) textCache.set(id, out.get(id) ?? '');
-    // Keep the most recent pages only; consecutive keystrokes mostly ask for the same ones.
-    while (textCache.size > 600) textCache.delete(/** @type {number} */ (textCache.keys().next().value));
+    for (const m of need) {
+      const b = raw.get(m);
+      docCache.set(m, b ? JSON.parse(await gunzip(b)) : []);
+    }
   }
+  /** @type {Map<number, string>} */
+  const out = new Map();
+  for (const id of ids) {
+    const m = Math.floor(id / PAGE_ID);
+    const doc = docCache.get(m);
+    out.set(id, doc?.[id - m * PAGE_ID - 1] ?? '');
+  }
+  // Most recently used last, so the oldest manuals are the ones dropped.
+  for (const m of new Set(ids.map((id) => Math.floor(id / PAGE_ID)))) {
+    const doc = docCache.get(m);
+    if (doc) { docCache.delete(m); docCache.set(m, doc); }
+  }
+  while (docCache.size > 150) docCache.delete(/** @type {number} */ (docCache.keys().next().value));
   return out;
 }
-/** Recently read page text, so typing another letter does not read the same pages again. @type {Map<number, string>} */
-const textCache = new Map();
+/** Recently read manuals (their page text), so typing another letter does not read them again. @type {Map<number, string[]>} */
+const docCache = new Map();
 
 const handlers = {
   async init() {
-    const json = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('index'));
+    const packed = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('index'));
     opens = new Map((await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('opens'))) || []);
     settings = { fixes: {}, typeNames: {}, ...(await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('settings'))) };
     const format = await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('format'));
     changelog = (await tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get('changelog'))) || [];
-    if (json && format === FORMAT) {
-      try { ms = Index.loadJSON(json, OPTIONS); return { pages: ms.documentCount, settings, format: FORMAT }; } catch { /* rebuild below */ }
+    if (packed && format === FORMAT) {
+      try { ms = Index.loadJSON(await gunzip(packed), OPTIONS); return { pages: ms.documentCount, settings, format: FORMAT }; } catch { /* rebuild below */ }
     }
     await handlers.reset();
     return { pages: 0, settings, format: FORMAT };
@@ -110,11 +128,12 @@ const handlers = {
       await saveLog();
     }
     if (old) discard(old);
-    textCache.clear();
+    docCache.clear();
+    const packed = await gzip(JSON.stringify(pages));
     await tx(db, ['pages', 'manuals'], 'readwrite', (t) => {
       const s = t.objectStore('pages');
-      if (old) s.delete(IDBKeyRange.bound(old.id * PAGE_ID, old.id * PAGE_ID + PAGE_ID - 1));
-      pages.forEach((text, i) => s.put(text, manual.id * PAGE_ID + i + 1));
+      if (old && old.id !== manual.id) s.delete(old.id);
+      s.put(packed, manual.id);
       t.objectStore('manuals').put(manual, manual.path);
     });
     const title = `${settings.fixes[manual.path]?.title || ''} ${manual.title} ${manual.name}`;
@@ -130,9 +149,9 @@ const handlers = {
       await saveLog();
     }
     discard(manual);
-    textCache.clear();
+    docCache.clear();
     await tx(db, ['pages', 'manuals'], 'readwrite', (t) => {
-      t.objectStore('pages').delete(IDBKeyRange.bound(manual.id * PAGE_ID, manual.id * PAGE_ID + PAGE_ID - 1));
+      t.objectStore('pages').delete(manual.id);
       t.objectStore('manuals').delete(manual.path);
     });
     dirty = true;
@@ -140,7 +159,7 @@ const handlers = {
 
   async reset() {
     ms = new Index(OPTIONS);
-    textCache.clear();
+    docCache.clear();
     await tx(db, ['pages', 'manuals', 'kv'], 'readwrite', (t) => {
       t.objectStore('pages').clear();
       t.objectStore('manuals').clear();
@@ -154,28 +173,28 @@ const handlers = {
   async save() {
     if (!dirty) return;
     dirty = false;
-    const json = JSON.stringify(ms);
+    const packed = await gzip(JSON.stringify(ms));
     await tx(db, 'kv', 'readwrite', (t) => {
-      t.objectStore('kv').put(json, 'index');
+      t.objectStore('kv').put(packed, 'index');
       t.objectStore('kv').put(FORMAT, 'format');
     });
   },
 
   /**
    * Everything another PC needs, as one gzip file: settings, the index, manuals and page text.
-   * One JSON value per line; text inside JSON never holds a raw line break.
+   * One JSON value per line (text inside JSON never holds a raw line break); a manual's pages are one line: [manual id, [page texts]].
    */
   async exportBlob() {
     const manuals = await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manuals').getAll());
     /** @type {any[]} */ let keys = [];
-    /** @type {string[]} */ let texts = [];
+    /** @type {ArrayBuffer[]} */ let blocks = [];
     await tx(db, 'pages', 'readonly', (t) => {
       const s = t.objectStore('pages');
       s.getAllKeys().onsuccess = (e) => { keys = /** @type {any} */ (e.target).result; };
-      s.getAll().onsuccess = (e) => { texts = /** @type {any} */ (e.target).result; };
+      s.getAll().onsuccess = (e) => { blocks = /** @type {any} */ (e.target).result; };
     });
     const parts = [JSON.stringify({ format: FORMAT, settings: { ...settings, opens: [...opens] }, changelog }), '\n', JSON.stringify(ms), '\n', JSON.stringify(manuals), '\n'];
-    for (let i = 0; i < keys.length; i++) parts.push(JSON.stringify([keys[i], texts[i]]), '\n');
+    for (let i = 0; i < keys.length; i++) parts.push(`[${keys[i]},`, await gunzip(blocks[i]), ']\n');
     return new Response(new Blob(parts).stream().pipeThrough(new CompressionStream('gzip'))).blob();
   },
 
@@ -187,24 +206,27 @@ const handlers = {
     const next = Index.loadJSON(lines[1], OPTIONS);
     const manuals = JSON.parse(lines[2]);
     await handlers.reset();
-    for (let i = 3; i < lines.length; i += 2000) {
-      textCache.clear();
+    for (let i = 3; i < lines.length; i += 40) {
+      docCache.clear();
+      /** @type {[number, ArrayBuffer][]} */
+      const batch = [];
+      for (const line of lines.slice(i, i + 40)) {
+        if (!line) continue;
+        const sep = line.indexOf(',');
+        batch.push([Number(line.slice(1, sep)), await gzip(line.slice(sep + 1, -1))]);
+      }
       await tx(db, 'pages', 'readwrite', (t) => {
-        const s = t.objectStore('pages');
-        for (const line of lines.slice(i, i + 2000)) {
-          if (!line) continue;
-          const [id, text] = JSON.parse(line);
-          s.put(text, id);
-        }
+        for (const [id, packed] of batch) t.objectStore('pages').put(packed, id);
       });
     }
+    const packedIndex = await gzip(lines[1]);
     opens = new Map(meta.settings?.opens || []);
     settings = { fixes: meta.settings?.fixes || {}, typeNames: meta.settings?.typeNames || {}, ...(meta.settings?.sources && { sources: meta.settings.sources }) };
     changelog = meta.changelog || [];
     await tx(db, ['manuals', 'kv'], 'readwrite', (t) => {
       t.objectStore('kv').put(changelog, 'changelog');
       for (const m of manuals) t.objectStore('manuals').put(m, m.path);
-      t.objectStore('kv').put(lines[1], 'index');
+      t.objectStore('kv').put(packedIndex, 'index');
       t.objectStore('kv').put(FORMAT, 'format');
       t.objectStore('kv').put([...opens], 'opens');
       t.objectStore('kv').put(settings, 'settings');
