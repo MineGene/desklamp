@@ -33,7 +33,8 @@ const squash = (/** @type {string} */ t) => t.replace(/\s+/g, ' ').trim();
 /** @type {Map<number, number>} manual id -> times opened */
 let opens = new Map();
 /** Your corrections, which always win over what was worked out from the PDF. */
-/** @type {{fixes: Record<string, {title?: string, rev?: string, type?: string}>, typeNames: Record<string, string>}} */
+/** sources: names of the manuals folders (see the page), shared so every PC lists the same ones. */
+/** @type {{fixes: Record<string, {title?: string, rev?: string, type?: string}>, typeNames: Record<string, string>, sources?: string[]}} */
 let settings = { fixes: {}, typeNames: {} };
 const saveSettings = () => tx(db, 'kv', 'readwrite', (t) => t.objectStore('kv').put(settings, 'settings'));
 
@@ -198,7 +199,7 @@ const handlers = {
       });
     }
     opens = new Map(meta.settings?.opens || []);
-    settings = { fixes: meta.settings?.fixes || {}, typeNames: meta.settings?.typeNames || {} };
+    settings = { fixes: meta.settings?.fixes || {}, typeNames: meta.settings?.typeNames || {}, ...(meta.settings?.sources && { sources: meta.settings.sources }) };
     changelog = meta.changelog || [];
     await tx(db, ['manuals', 'kv'], 'readwrite', (t) => {
       t.objectStore('kv').put(changelog, 'changelog');
@@ -231,6 +232,13 @@ const handlers = {
     const t = await texts(ids);
     await handlers.add({ manual, pages: ids.map((id) => t.get(id) ?? '') });
     await handlers.save();
+    return settings;
+  },
+
+  /** Saves the list of manuals folders. @param {{sources: string[]}} a */
+  async setSources({ sources }) {
+    settings.sources = sources;
+    await saveSettings();
     return settings;
   },
 

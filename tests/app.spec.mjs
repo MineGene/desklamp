@@ -339,6 +339,86 @@ test('a second PC loads the index from DeskLamp\'s folder instead of reading eve
   expect(errors).toEqual([]);
 });
 
+/** A stand-in manuals folder in memory. @param {{name: string, files: Record<string, string>}[]} folders base64 PDFs by name */
+function fakeManualFolders(folders) {
+  const make = ({ name, files }) => {
+    const dir = {
+      kind: 'directory', name,
+      queryPermission: async () => 'granted', requestPermission: async () => 'granted', isSameEntry: async (o) => o === dir,
+      values: async function* () {
+        for (const [n, b] of Object.entries(files)) {
+          const blob = new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]);
+          yield { kind: 'file', name: n, getFile: async () => new File([blob], n, { lastModified: 1000 }) };
+        }
+      },
+    };
+    return dir;
+  };
+  const queue = folders.map(make);
+  const data = window.showDirectoryPicker;
+  window.showDirectoryPicker = async (o) => (o?.id === 'desklamp' ? data(o) : queue.shift());
+}
+
+test('several manuals folders are searched together, shared with another PC, and can be removed', async ({ browser }) => {
+  const b64 = (name) => readFileSync(join(dir, 'Manuals', name)).toString('base64');
+  const readable = Object.keys(MANUALS).filter((n) => !n.includes('/'));
+  const extra = makePdf([['Gasket torque sequence', 'Tighten in a star pattern']], 'Gasket Guide').toString('base64');
+  const folders = [
+    { name: 'Manuals', files: Object.fromEntries(readable.map((n) => [n, b64(n)])) },
+    { name: 'Extra', files: { 'Gasket Guide.pdf': extra } },
+  ];
+  const open = async (seed, list) => {
+    const page = await (await browser.newContext()).newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript(fakeDataFolder, seed);
+    await page.addInitScript(fakeManualFolders, list);
+    await page.goto(PAGE);
+    await page.locator('#pick-data').click();
+    await expect(page.locator('#data-done')).toBeVisible();
+    return { page, errors };
+  };
+  const { page: a, errors } = await open({}, folders);
+  await a.locator('#pick').click();
+  await expect(a.locator('#count')).toContainText(`${readable.length} manuals`, { timeout: 30000 });
+  await a.locator('#change').click();
+  await a.locator('#add-folder').click();
+  await expect(a.locator('#folders-list li')).toHaveCount(2);
+  await a.keyboard.press('Escape');
+  await expect(a.locator('#count')).toContainText(`${readable.length + 1} manuals`, { timeout: 30000 });
+  await expect(a.locator('#progress')).toBeEmpty();
+  await search(a, 'gasket torque');
+  expect(await topHit(a)).toBe('Extra:Gasket Guide.pdf p1');
+  await search(a, '45-1120');
+  expect(await topHit(a)).toBe('Hydraulic Pump HP-200.pdf p2');
+  await expect.poll(() => a.evaluate(() => Object.keys(window.saved))).toEqual(['desklamp-index.gz']);
+  await expect.poll(() => a.evaluate(() => window.saved['desklamp-index.gz'].length)).toBeGreaterThan(100);
+  const saved = await a.evaluate(() => window.saved);
+
+  // Another PC gets both folders from the shared index and is asked to choose the one it does not have.
+  const { page: b, errors: errorsB } = await open(saved, []);
+  await expect(b.locator('#count')).toContainText(`${readable.length + 1} manuals`, { timeout: 30000 });
+  await search(b, 'gasket torque');
+  expect(await topHit(b)).toBe('Extra:Gasket Guide.pdf p1');
+  await b.locator('#change').click();
+  await expect(b.locator('#folders-list li')).toHaveCount(2);
+  await expect(b.locator('#folders-list li').nth(1)).toContainText('Choose this folder on this PC');
+
+  // Removing a folder drops its manuals, and the other PC sees that after loading the index.
+  await a.locator('#change').click();
+  const rm = a.locator('#folders-list li').nth(1).getByRole('button', { name: /^Remove/ });
+  await rm.click();
+  await rm.click();
+  await expect(a.locator('#folders-list li')).toHaveCount(1);
+  await a.keyboard.press('Escape');
+  await search(a, 'gasket torque');
+  await expect(a.locator('#results .group[data-path^="Extra:"]')).toHaveCount(0);
+  await search(a, '45-1120');
+  expect(await topHit(a)).toBe('Hydraulic Pump HP-200.pdf p2');
+  expect(errors).toEqual([]);
+  expect(errorsB).toEqual([]);
+});
+
 test('shows the name from the first page, and corrections are kept and searchable', async ({ page }) => {
   await ready(page);
   await search(page, 'accumulator servicing');
