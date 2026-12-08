@@ -163,11 +163,24 @@ function applyViewer() {
   $('viewer-note').hidden = !viewer;
   $('add-folder').hidden = viewer;
   $('folders-viewer').hidden = !viewer;
-  if (viewer) $('recheck-wrap').hidden = true;
-  $('copy-support').textContent = reportLabel();
+  // A viewer has nothing to set up: the only way to connect manuals is the prompt in the preview.
+  for (const id of ['data', 'change', 'copy-support']) $(id).hidden = viewer;
+  if (viewer) { $('recheck-wrap').hidden = true; $('setup').hidden = true; }
   showFolders();
 }
-const reportLabel = () => (viewer ? 'Copy support report' : 'Save support report');
+const reportLabel = () => 'Save support report';
+
+/** Leaves viewer mode: forgets the shared folder on this PC and shows the setup page. */
+async function leaveViewer() {
+  trail('left viewer mode');
+  dataDir = null;
+  await kvPut('dataDir', null);
+  banner('');
+  $('data-done').hidden = true;
+  setViewer(false);
+  $('setup').hidden = false;
+}
+$('viewer-leave').onclick = leaveViewer;
 
 /** Whether this folder can be saved to: starts a save of the index file and cancels it, so nothing changes. @param {FileSystemFileHandle} h */
 async function canWrite(h) {
@@ -1505,7 +1518,7 @@ $('copy-support').onclick = async () => {
   const text = await supportReport();
   const saved = await saveReport(text);
   if (!saved) await copyText(text);
-  b.textContent = saved ? `Saved ${REPORT_FILE}` : viewer ? 'Copied' : 'Copied (DeskLamp folder not available)';
+  b.textContent = saved ? `Saved ${REPORT_FILE}` : 'Copied (DeskLamp folder not available)';
   setTimeout(() => { b.textContent = reportLabel(); }, 4000);
 };
 

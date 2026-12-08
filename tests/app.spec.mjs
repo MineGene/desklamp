@@ -462,12 +462,8 @@ test('a read-only DeskLamp folder opens in viewer mode: searches at once, writes
   // Corrections are off, and nothing is written to the shared folder.
   await viewer.keyboard.press('F2');
   await expect(viewer.locator('#edit')).not.toHaveAttribute('open', '');
-  await viewer.locator('#copy-support').click();
-  await expect(viewer.locator('#copy-support')).toHaveText('Copied');
-  await viewer.locator('#change').click();
-  await expect(viewer.locator('#add-folder')).toBeHidden();
-  await expect(viewer.locator('#folders-list').getByRole('button', { name: /^Remove/ })).toHaveCount(0);
-  await viewer.keyboard.press('Escape');
+  for (const id of ['#data', '#change', '#copy-support', '#reindex']) await expect(viewer.locator(id)).toBeHidden();
+  await expect(viewer.locator('#setup')).toBeHidden();
   // Opening a result asks for the manuals folder, then shows the page.
   await viewer.locator('#q').press('Enter');
   await expect.poll(() => viewer.evaluate(() => window.opened.length)).toBe(1);
@@ -476,6 +472,11 @@ test('a read-only DeskLamp folder opens in viewer mode: searches at once, writes
   await viewer.locator('#q').press('ArrowUp');
   await expect(viewer.locator('#pv-canvas')).toBeVisible();
   expect(await viewer.evaluate(() => Object.keys(window.saved))).toEqual([]);
+  // Stop viewing goes back to setup.
+  await viewer.locator('#viewer-leave').click();
+  await expect(viewer.locator('#setup')).toBeVisible();
+  await expect(viewer.locator('#viewer-note')).toBeHidden();
+  await expect(viewer.locator('#data')).toBeVisible();
   expect(errors).toEqual([]);
 });
 
