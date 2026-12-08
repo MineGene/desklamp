@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { MANUALS, makePdf, writeManuals } from './fixtures.mjs';
 
 const PAGE = pathToFileURL(join(import.meta.dirname, '..', 'dist', 'DeskLamp.html')).href;
@@ -52,8 +53,11 @@ function fakeDataFolder(seed) {
         kind: 'file', name,
         getFile: async () => new File([files.get(name)?.blob ?? ''], name, { lastModified: files.get(name)?.t ?? 0 }),
         createWritable: async () => {
+          // window.readOnlyData stands in for a folder shared with you without edit rights.
+          if (window.readOnlyData) throw new DOMException('read only', 'NotAllowedError');
           const parts = [];
           return {
+            abort: async () => {},
             write: async (d) => { parts.push(d); },
             close: async () => {
               const blob = new Blob(parts);
@@ -345,6 +349,10 @@ function fakeManualFolders(folders) {
     const dir = {
       kind: 'directory', name,
       queryPermission: async () => 'granted', requestPermission: async () => 'granted', isSameEntry: async (o) => o === dir,
+      getFileHandle: async (n) => {
+        if (!(n in files)) throw new DOMException('missing', 'NotFoundError');
+        return { kind: 'file', name: n, getFile: async () => new File([Uint8Array.from(atob(files[n]), (c) => c.charCodeAt(0))], n, { lastModified: 1000 }) };
+      },
       values: async function* () {
         for (const [n, b] of Object.entries(files)) {
           const blob = new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]);
@@ -417,6 +425,69 @@ test('several manuals folders are searched together, shared with another PC, and
   expect(await topHit(a)).toBe('Hydraulic Pump HP-200.pdf p2');
   expect(errors).toEqual([]);
   expect(errorsB).toEqual([]);
+});
+
+test('a read-only DeskLamp folder opens in viewer mode: searches at once, writes nothing, asks for manuals only when needed', async ({ browser }) => {
+  const pcA = await (await browser.newContext()).newPage();
+  await ready(pcA, join(dir, 'Manuals'), {});
+  await expect.poll(() => pcA.evaluate(() => Object.keys(window.saved))).toEqual(['desklamp-index.gz']);
+  const saved = await pcA.evaluate(() => window.saved);
+  const flat = Object.keys(MANUALS).filter((n) => !n.includes('/'));
+  const folder = [{ name: 'Manuals', files: Object.fromEntries(flat.map((n) => [n, readFileSync(join(dir, 'Manuals', n)).toString('base64')])) }];
+
+  const viewer = await (await browser.newContext()).newPage();
+  const errors = [];
+  viewer.on('pageerror', (e) => errors.push(e.message));
+  await viewer.addInitScript(() => { window.readOnlyData = true; });
+  await viewer.addInitScript(fakeDataFolder, saved);
+  await viewer.addInitScript(fakeManualFolders, folder);
+  await viewer.addInitScript(() => {
+    const pick = window.showDirectoryPicker;
+    window.picks = [];
+    window.showDirectoryPicker = async (o) => { window.picks.push(o?.id); return pick(o); };
+    window.opened = [];
+    window.open = (url) => { window.opened.push(String(url)); return null; };
+  });
+  await viewer.goto(PAGE);
+  await viewer.locator('#pick-data').click();
+  // The index is searchable straight away, with no manuals folder chosen.
+  await expect(viewer.locator('#setup')).toBeHidden();
+  await expect(viewer.locator('#count')).toContainText(`${READABLE} manuals`, { timeout: 30000 });
+  await expect(viewer.locator('#viewer-note')).toBeVisible();
+  await expect(viewer.locator('#reindex')).toBeHidden();
+  await search(viewer, '45-1120');
+  expect(await topHit(viewer)).toBe('Hydraulic Pump HP-200.pdf p2');
+  expect(await viewer.evaluate(() => window.picks)).toEqual(['desklamp']);
+  await expect(viewer.locator('#pv-head button')).toHaveText('Choose folder');
+  // Corrections are off, and nothing is written to the shared folder.
+  await viewer.keyboard.press('F2');
+  await expect(viewer.locator('#edit')).not.toHaveAttribute('open', '');
+  await viewer.locator('#copy-support').click();
+  await expect(viewer.locator('#copy-support')).toHaveText('Copied');
+  await viewer.locator('#change').click();
+  await expect(viewer.locator('#add-folder')).toBeHidden();
+  await expect(viewer.locator('#folders-list').getByRole('button', { name: /^Remove/ })).toHaveCount(0);
+  await viewer.keyboard.press('Escape');
+  // Opening a result asks for the manuals folder, then shows the page.
+  await viewer.locator('#q').press('Enter');
+  await expect.poll(() => viewer.evaluate(() => window.opened.length)).toBe(1);
+  expect(await viewer.evaluate(() => window.picks)).toEqual(['desklamp', 'manuals']);
+  await viewer.locator('#q').press('ArrowDown');
+  await viewer.locator('#q').press('ArrowUp');
+  await expect(viewer.locator('#pv-canvas')).toBeVisible();
+  expect(await viewer.evaluate(() => Object.keys(window.saved))).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('a viewer sees what to do when the shared index is from a different version', async ({ browser }) => {
+  const old = gzipSync('{"format":1}\n').toString('base64');
+  const page = await (await browser.newContext()).newPage();
+  await page.addInitScript(() => { window.readOnlyData = true; });
+  await page.addInitScript(fakeDataFolder, { 'desklamp-index.gz': old });
+  await page.goto(PAGE);
+  await page.locator('#pick-data').click();
+  await expect(page.locator('#banner')).toContainText('different version of DeskLamp');
+  await expect(page.locator('#reindex')).toBeHidden();
 });
 
 test('shows the name from the first page, and corrections are kept and searchable', async ({ page }) => {

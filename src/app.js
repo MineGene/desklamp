@@ -109,18 +109,35 @@ const listPicked = (list, id) => [...list].filter((f) => /\.pdf$/i.test(f.name))
   path: inSource(id, f.webkitRelativePath.split('/').slice(1).join('/') || f.name), name: f.name, size: f.size, modified: f.lastModified, file: async () => f,
 }));
 
-/** A manual's file, asking to reconnect the folder if needed (call from a click or key). @param {Manual} m */
-async function fileOf(m) {
+/**
+ * A manual's file, asking for the folder if needed (call from a click or key). Without ask, only a folder that is
+ * already allowed is used. @param {Manual} m @param {boolean} [ask]
+ */
+async function fileOf(m, ask = true) {
   const e = files.get(m.path);
   if (e) return e.file();
-  const id = sourceOf(m.path), root = folders.get(id);
-  if (!root) { showNote(`Choose the folder "${sourceLabel(id)}" on this PC (Folders) to open this manual.`); return null; }
-  if ((await root.requestPermission({ mode: 'read' })) !== 'granted') return null;
-  connect(id);
-  /** @type {any} */ let h = root;
-  const parts = m.path.slice(id ? id.length + 1 : 0).split('/');
-  for (const p of parts.slice(0, -1)) h = await h.getDirectoryHandle(p);
-  return (await h.getFileHandle(parts.at(-1))).getFile();
+  const id = sourceOf(m.path);
+  let root = folders.get(id);
+  if (!root && viewer && ask) { await chooseFolder(id); root = folders.get(id); } // the first time a result is opened
+  if (!root) { if (ask) showNote(`Choose the folder "${sourceLabel(id)}" on this PC (Folders) to open this manual.`); return null; }
+  if (!(await granted(root, 'read'))) {
+    if (!ask || (await root.requestPermission({ mode: 'read' })) !== 'granted') return null;
+    connect(id);
+  }
+  try {
+    /** @type {any} */ let h = root;
+    const parts = m.path.slice(id ? id.length + 1 : 0).split('/');
+    for (const p of parts.slice(0, -1)) h = await h.getDirectoryHandle(p);
+    return await (await h.getFileHandle(parts.at(-1))).getFile();
+  } catch {
+    if (ask) showNote(`"${display(m)}" was not found in the folder "${sourceLabel(id)}". Choose the folder that holds it (Manuals folders).`);
+    return null;
+  }
+}
+
+/** Asks for the manuals folder of a source on this PC. @param {string} id */
+async function chooseFolder(id) {
+  try { await useFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'manuals', mode: 'read', startIn: folders.get(id) || dataDir || 'documents' }), id); } catch { /* cancelled */ }
 }
 
 // ---- Index folder (shared through OneDrive) ----
@@ -128,6 +145,38 @@ async function fileOf(m) {
 // so another PC can load it in seconds instead of reading every manual again.
 const DATA_FILE = 'desklamp-index.gz';
 /** @type {Folder|null} */ let dataDir = null;
+/**
+ * Viewer mode: the DeskLamp folder can't be written to (shared with you read-only). The shared index is searched as it is;
+ * nothing is saved there and the manuals folders are only asked for when a result is opened or previewed.
+ */
+let viewer = false;
+const banner = (/** @type {string} */ text) => { $('banner').textContent = text; $('banner').hidden = !text; };
+
+/** Switches viewer mode on or off and shows or hides what it turns off. @param {boolean} on */
+function setViewer(on) {
+  if (viewer !== on) { viewer = on; kvPut('viewer', on); }
+  applyViewer();
+}
+
+function applyViewer() {
+  $('reindex').hidden = viewer;
+  $('viewer-note').hidden = !viewer;
+  $('add-folder').hidden = viewer;
+  $('folders-viewer').hidden = !viewer;
+  if (viewer) $('recheck-wrap').hidden = true;
+  $('copy-support').textContent = reportLabel();
+  showFolders();
+}
+const reportLabel = () => (viewer ? 'Copy support report' : 'Save support report');
+
+/** Whether this folder can be saved to: starts a save of the index file and cancels it, so nothing changes. @param {FileSystemFileHandle} h */
+async function canWrite(h) {
+  try {
+    const w = await /** @type {any} */ (h).createWritable({ keepExistingData: true });
+    await w.abort();
+    return true;
+  } catch { return false; }
+}
 const kvGet = (/** @type {string} */ k) => tx(db, 'kv', 'readonly', (t) => t.objectStore('kv').get(k));
 const kvPut = (/** @type {string} */ k, /** @type {any} */ v) => tx(db, 'kv', 'readwrite', (t) => t.objectStore('kv').put(v, k)).catch(() => {});
 /** @param {Folder|null} d @param {'read'|'readwrite'} mode */
@@ -144,14 +193,27 @@ async function pullIndex(always = false) {
 
 /** @param {boolean} always @returns {Promise<boolean>} whether a newer index was loaded */
 async function loadShared(always) {
-  if (!(await granted(dataDir, 'readwrite'))) return false;
+  const write = await granted(dataDir, 'readwrite');
+  if (!write && !(viewer && (await granted(dataDir, 'read')))) return false;
   /** @type {File} */ let f;
-  try { f = await (await /** @type {Folder} */ (dataDir).getFileHandle(DATA_FILE)).getFile(); } catch { await pushIndex(); return false; }
+  try {
+    const h = await /** @type {Folder} */ (dataDir).getFileHandle(DATA_FILE);
+    if (write) setViewer(!(await canWrite(h)));
+    f = await h.getFile();
+  } catch { await pushIndex(); return false; }
   if (!always && f.lastModified <= ((await kvGet('syncedAt')) || 0)) return false;
   gen++;
   reading = null;
   $('progress').textContent = 'Loading the index from OneDrive…';
-  const list = await call('importBlob', { blob: f });
+  /** @type {any[]|null} */ let list = null;
+  try { list = await call('importBlob', { blob: f }); } catch (err) { if (!viewer) throw err; }
+  if (!list && viewer) {
+    // A viewer can't rebuild the index, so say what to do instead.
+    banner(`The shared index was made by a different version of DeskLamp and can't be read here. Ask the person who shared it to open DeskLamp once so it saves a new index, then choose the folder again.${manuals.size ? ' Meanwhile this PC shows the last index it loaded.' : ''}`);
+    $('progress').textContent = '';
+    return false;
+  }
+  banner('');
   if (list) {
     settings = (await call('init')).settings;
     manuals.clear();
@@ -169,13 +231,19 @@ async function loadShared(always) {
 
 /** Saves the index to the OneDrive folder. */
 async function pushIndex() {
-  if (!(await granted(dataDir, 'readwrite'))) return;
+  if (viewer || !(await granted(dataDir, 'readwrite'))) return;
   const blob = await call('exportBlob');
-  const h = await /** @type {Folder} */ (dataDir).getFileHandle(DATA_FILE, { create: true });
-  const w = await h.createWritable();
-  await w.write(blob);
-  await w.close();
-  await kvPut('syncedAt', (await h.getFile()).lastModified);
+  try {
+    const h = await /** @type {Folder} */ (dataDir).getFileHandle(DATA_FILE, { create: true });
+    const w = await h.createWritable();
+    await w.write(blob);
+    await w.close();
+    await kvPut('syncedAt', (await h.getFile()).lastModified);
+  } catch (err) {
+    // A folder that refuses to be saved to is read-only for this person.
+    if (/** @type {any} */ (err)?.name !== 'NotAllowedError' && /** @type {any} */ (err)?.name !== 'NoModificationAllowedError') throw err;
+    setViewer(true);
+  }
 }
 
 // ---- Folder access ----
@@ -188,14 +256,15 @@ async function askNext() {
   // Ask for every folder still waiting together, so one click covers all of them.
   /** @type {[Folder, 'read'|'readwrite', string|null][]} */
   const all = [...folders].filter(([id]) => sourceIds().includes(id)).map(([id, d]) => [d, 'read', id]);
-  if (dataDir) all.unshift([dataDir, 'readwrite', null]);
+  if (dataDir) all.unshift([dataDir, viewer ? 'read' : 'readwrite', null]);
   const waiting = [];
   for (const [d, mode, id] of all) {
     if (!declined.has(d) && !(await granted(d, mode))) waiting.push(d.requestPermission({ mode }).then((r) => /** @type {const} */ ([d, r, id])));
   }
   for (const [d, r, id] of await Promise.all(waiting)) {
     trail(`${id === null ? 'DeskLamp' : 'manuals'} folder access ${r}`);
-    if (r !== 'granted') declined.add(d);
+    if (r !== 'granted' && id === null && !viewer && (await granted(d, 'read'))) { setViewer(true); await pullIndex(); } // saving not allowed: view only
+    else if (r !== 'granted') declined.add(d);
     else if (id === null) await pullIndex();
     else connect(id);
   }
@@ -212,7 +281,7 @@ async function findSub(dir, re) {
 
 /** Shows the Allow button while a folder still needs permission. */
 async function showAccess() {
-  let waiting = !!dataDir && !(await granted(dataDir, 'readwrite'));
+  let waiting = !!dataDir && !(await granted(dataDir, viewer ? 'read' : 'readwrite'));
   for (const id of sourceIds()) { const d = folders.get(id); if (d && !(await granted(d, 'read'))) waiting = true; }
   $('reconnect').hidden = !waiting;
 }
@@ -223,6 +292,7 @@ async function showAccess() {
  */
 async function connect(only) {
   await showAccess();
+  if (viewer) return false; // the index is not rebuilt in viewer mode
   let any = false;
   for (const id of only === undefined ? sourceIds() : [only]) {
     const d = folders.get(id);
@@ -265,9 +335,9 @@ async function useFolder(h, id) {
   folders.set(id, h);
   await keepFolders();
   $('setup').hidden = true;
-  if (!sourceIds().includes(id) || !settings.sources) await setSources([...new Set([...sourceIds(), id])]);
+  if (!viewer && (!sourceIds().includes(id) || !settings.sources)) await setSources([...new Set([...sourceIds(), id])]);
   else showFolders();
-  if (!dataDir) { const d = await findSub(h, /desk\s*lamp/i); if (d) await useDataFolder(d); }
+  if (!dataDir && !viewer) { const d = await findSub(h, /desk\s*lamp/i); if (d) await useDataFolder(d); }
   await connect(id);
 }
 
@@ -302,6 +372,7 @@ async function useDataFolder(h) {
   $('data-done').hidden = false;
   await kvPut('dataDir', h);
   await loading;
+  if (viewer) { $('setup').hidden = !!manuals.size; return; } // the manuals folders are asked for when a result is opened
   if (!folders.size) { const m = await findSub(h, /manuals/i); if (m) await useFolder(m); }
 }
 
@@ -313,6 +384,7 @@ let tracking = false;
  * Manuals from other folders are left alone. @param {Entry[]} entries @param {string[]} [ids] the sources these files come from
  */
 async function sync(entries, ids = sourceIds()) {
+  if (viewer) return;
   await pulling; // a shared index being loaded may already cover these manuals
   const g = gen;
   for (const path of files.keys()) if (ids.includes(sourceOf(path))) files.delete(path);
@@ -1013,14 +1085,21 @@ async function preview() {
   if (!m) return;
   shownId = h.id;
   showNote(`${display(m)}, page ${pageOf(h.id)}`, () => openHit(h), 'Open in Edge');
-  const rb = document.createElement('button');
-  rb.textContent = 'Edit details';
-  rb.title = 'Correct the name, revision or type (F2)';
-  rb.onclick = () => rename(h);
-  $('pv-head').append(rb);
+  if (!viewer) {
+    const rb = document.createElement('button');
+    rb.textContent = 'Edit details';
+    rb.title = 'Correct the name, revision or type (F2)';
+    rb.onclick = () => rename(h);
+    $('pv-head').append(rb);
+  }
   const e = files.get(m.path);
-  if (!e) {
-    if (folders.has(sourceOf(m.path))) showNote(`${display(m)}, page ${pageOf(h.id)}. Reconnect the folder to see the page.`, async () => { await fileOf(m); schedulePreview(); }, 'Reconnect');
+  const src = sourceOf(m.path), root = folders.get(src);
+  // A viewer has no list of files, so a manual is found by its path in a folder that is already allowed.
+  const readable = !!e || (viewer && !!root && (await granted(root, 'read')));
+  if (my !== pvSeq) return;
+  if (!readable) {
+    if (root) showNote(`${display(m)}, page ${pageOf(h.id)}. Reconnect the folder to see the page.`, async () => { await fileOf(m); schedulePreview(); }, 'Reconnect');
+    else if (viewer) showNote(`${display(m)}, page ${pageOf(h.id)}. Choose the folder "${sourceLabel(src)}" on this PC to see the page.`, async () => { await chooseFolder(src); schedulePreview(); }, 'Choose folder');
     canvas.hidden = markCanvas.hidden = true;
     return;
   }
@@ -1029,7 +1108,9 @@ async function preview() {
       pv?.task.destroy();
       pv = null;
       pvWorker ??= newPdfWorker();
-      const task = pdfjs.getDocument({ data: await (await e.file()).arrayBuffer(), worker: pvWorker, ...DOC_OPTS });
+      const file = await (e ? e.file() : fileOf(m, false));
+      if (!file) throw new Error('manual not found');
+      const task = pdfjs.getDocument({ data: await file.arrayBuffer(), worker: pvWorker, ...DOC_OPTS });
       pv = { path: m.path, task, doc: await task.promise };
     }
     if (my !== pvSeq) return;
@@ -1105,7 +1186,7 @@ async function showFolders() {
     choose.setAttribute('aria-label', `${choose.textContent}: ${sourceLabel(id)}`);
     choose.onclick = async () => {
       if (d && !ok) { declined.delete(d); await askNext(); showFolders(); return; }
-      try { await useFolder(await /** @type {any} */ (window).showDirectoryPicker({ id: 'manuals', mode: 'read', startIn: d || dataDir || 'documents' }), id); } catch { /* cancelled */ }
+      await chooseFolder(id);
     };
     const rm = document.createElement('button');
     rm.type = 'button';
@@ -1119,7 +1200,8 @@ async function showFolders() {
       rm.setAttribute('aria-label', rm.textContent);
       rm.onblur = () => { delete rm.dataset.sure; rm.textContent = 'Remove'; rm.setAttribute('aria-label', `Remove ${sourceLabel(id)}`); };
     };
-    act.append(choose, rm);
+    act.append(choose);
+    if (!viewer) act.append(rm); // the list is shared, so only the owner of the DeskLamp folder changes it
     li.append(text, act);
     rows.push(li);
   }
@@ -1366,12 +1448,12 @@ async function stateLines() {
   const all = [...manuals.values()];
   const probs = problemManuals();
   const unreadable = all.filter((m) => m.error).length;
-  const dataPerm = await perm(dataDir, 'readwrite');
+  const dataPerm = await perm(dataDir, viewer ? 'read' : 'readwrite');
   // Folder names are masked: only counts and permissions are reported.
   const states = [];
   for (const id of sourceIds()) states.push(folders.has(id) ? await perm(folders.get(id) || null, 'read') : 'not chosen on this PC');
   const folderState = `${states.length} manuals folder(s): ${states.join(', ')}${!folders.size && files.size ? ' (picked the older way, asks every visit)' : ''}; ` +
-    `DeskLamp folder ${dataDir ? 'chosen' : 'not chosen'}, permission ${dataPerm}`;
+    `DeskLamp folder ${dataDir ? 'chosen' : 'not chosen'}, permission ${dataPerm}${viewer ? ', read-only (viewer mode)' : ''}`;
   return [
     `${all.length} manuals, ${all.reduce((s, m) => s + m.pages, 0)} pages (${files.size} files seen in folder); ${probs.length} with problems, ${unreadable} unreadable; ` +
       `${consoleLog.length} errors or warnings; ${reading ? `reading now ${reading.done} of ${reading.total}` : 'not reading'}`,
@@ -1409,7 +1491,7 @@ const REPORT_FILE = 'desklamp-support-report.txt';
 
 /** Saves the report to the DeskLamp folder, or copies it when that folder is not available. @param {string} text */
 async function saveReport(text) {
-  if (!(await granted(dataDir, 'readwrite'))) return false;
+  if (viewer || !(await granted(dataDir, 'readwrite'))) return false;
   try {
     const w = await (await /** @type {Folder} */ (dataDir).getFileHandle(REPORT_FILE, { create: true })).createWritable();
     await w.write(text);
@@ -1423,8 +1505,8 @@ $('copy-support').onclick = async () => {
   const text = await supportReport();
   const saved = await saveReport(text);
   if (!saved) await copyText(text);
-  b.textContent = saved ? `Saved ${REPORT_FILE}` : 'Copied (DeskLamp folder not available)';
-  setTimeout(() => { b.textContent = 'Save support report'; }, 4000);
+  b.textContent = saved ? `Saved ${REPORT_FILE}` : viewer ? 'Copied' : 'Copied (DeskLamp folder not available)';
+  setTimeout(() => { b.textContent = reportLabel(); }, 4000);
 };
 
 async function resetAll() {
@@ -1464,7 +1546,7 @@ $('q').addEventListener('keydown', (/** @type {KeyboardEvent} */ e) => {
     e.preventDefault();
     const m = byId.get(manualOf(o.hit.id));
     if (m) navigator.clipboard.writeText(`${display(m)} (${m.name.replace(/\.pdf$/i, '')}), page ${pageOf(o.hit.id)}`);
-  } else if (e.key === 'F2' && o?.hit) {
+  } else if (e.key === 'F2' && o?.hit && !viewer) {
     e.preventDefault();
     rename(o.hit);
   }
@@ -1505,13 +1587,14 @@ for (const m of await tx(db, 'manuals', 'readonly', (t) => t.objectStore('manual
 showChanges();
 folders = new Map(Object.entries((await kvGet('folders')) || ((await kvGet('folder')) ? { '': await kvGet('folder') } : {})));
 dataDir = (await kvGet('dataDir')) || null;
+viewer = !!(await kvGet('viewer'));
 if (!('showDirectoryPicker' in window)) {
   for (const id of ['pick-data', 'pick', 'change', 'data']) $(id).hidden = true;
 }
 if (!folders.size && !manuals.size && !files.size) $('setup').hidden = false;
-else if (!folders.size) $('recheck-wrap').hidden = false;
+else if (!folders.size && !viewer) $('recheck-wrap').hidden = false;
 $('data-done').hidden = !dataDir;
-showFolders();
+applyViewer();
 await showAccess();
 showStatus();
 $('q').focus();

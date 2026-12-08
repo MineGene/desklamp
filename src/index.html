@@ -12,11 +12,13 @@
 <header>
   <input id="q" type="search" role="combobox" aria-label="Search manuals" placeholder="Search manuals" aria-controls="results"
     aria-expanded="false" aria-autocomplete="list" autocomplete="off" spellcheck="false" autofocus>
+  <p id="banner" role="status" hidden></p>
 </header>
 <main>
   <section id="setup" hidden>
     <h1>Set up DeskLamp on this PC</h1>
     <p>Two folders, once per PC. Nothing leaves this PC except the index file DeskLamp saves in its own folder.</p>
+    <p>If DeskLamp's folder was shared with you as read-only, choose it in step 1 and skip step 2. You will be asked for the manuals folder only when you open or preview a result.</p>
     <ol>
       <li><b>DeskLamp's folder</b>, the OneDrive folder this page is in. The index is kept there, so other PCs are ready in seconds.
         <br><button id="pick-data" class="accent">Choose DeskLamp's folder</button> <span id="data-done" hidden>✓</span></li>
@@ -46,6 +48,7 @@
   <button id="data">DeskLamp folder</button>
   <button id="change">Manuals folders</button>
   <button id="reindex">Reindex</button>
+  <span id="viewer-note" hidden>Read-only: shared with you</span>
   <span id="version" title="Version and build date">/*VERSION*/</span>
   <button id="copy-support" title="Saves a report for troubleshooting to desklamp-support-report.txt in the DeskLamp folder, or copies it if that folder is not available: browser, timings, recent errors, problem manuals and how the library is laid out. Words, names and search terms are replaced by placeholders, so it is safe to paste into a chat.">Save support report</button>
 </footer>
@@ -65,6 +68,7 @@
   <form method="dialog">
     <h2 id="folders-h">Manuals folders</h2>
     <p class="hint">Search covers every folder below. Folders can be on this PC or synced by OneDrive. For a SharePoint library, use "Add shortcut to OneDrive" on the library, then add that folder here. DeskLamp never connects to the internet, so it cannot read a web link.</p>
+    <p id="folders-viewer" class="hint" hidden>DeskLamp's folder is read-only for you, so its list of folders is managed by the person who shared it. Choose the folder on this PC for each name so pages can be shown and opened.</p>
     <p id="folders-empty" class="hint">No folders yet.</p>
     <ul id="folders-list"></ul>
     <menu><button type="button" id="add-folder">Add folder</button> <button value="close" class="accent">Close</button></menu>

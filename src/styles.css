@@ -126,3 +126,5 @@ footer button:hover { background: var(--subtle-hover); }
 #folders-list li > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 #folders-list .hint { display: block; }
 #folders-list li > div:last-child { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+#banner { margin: 8px 0 0; padding: 8px 12px; background: var(--bg1); border: 1px solid var(--stroke2); border-left: 4px solid var(--brand-fg); border-radius: var(--r-md); color: var(--fg1); box-shadow: var(--shadow2); }
+#viewer-note { padding-inline: 4px; color: var(--fg2); }
