@@ -12,7 +12,7 @@
     "pdfjs-dist": "6.5.438"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.0",
     "axe-core": "4.14.1",
     "typescript": "7.0.2"
   }
